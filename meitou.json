@@ -1,0 +1,17 @@
+{
+  "id": "AshenRiders",
+  "apiVersion": 11,
+  "version": "0.2.2",
+  "gameVersion": ">=0.53.0",
+  "incompatible": ["KenshiRidingMeitou", "HubSquadMounts", "HubLootRange"],
+  "dependencies": [
+    {
+      "id": "Symbiosis",
+      "optional": true
+    }
+  ],
+  "assemblies": [
+    "AshenRiders.dll"
+  ],
+  "entry": "AshenRiders.Entry"
+}
