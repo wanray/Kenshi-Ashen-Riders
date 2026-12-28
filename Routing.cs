@@ -35,6 +35,9 @@ internal static class Routing
                 winners.TryAdd(id,id);
             }
         }
+        foreach(var (animal,source) in winners)
+            if(seats.Mounted.ContainsValue(animal) && seats.CheckMove(world,animal,
+                order.Points!=null && order.Points.TryGetValue(source,out var own)?own:order.Target)) break;
         if(!changed) return;
         var points=Map(order.Points,winners);
         var facings=Map(order.Facings,winners);

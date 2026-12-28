@@ -21,6 +21,7 @@ public sealed partial class Seats
     {
         autoApproach.Remove(animal);
         if(id.IsNone || Member(w,id) is not {} rider) return;
+        if(TreatingMount(w,id,animal)) return;
         var task=(CharacterTask)w.Characters.Next[id.Slot].Task;
         if(!rider.FollowOrder.IsNone || task is not (CharacterTask.Idle or CharacterTask.Attack))
             PlayerOrders.Stop(w,id.Slot,rider);
@@ -28,9 +29,18 @@ public sealed partial class Seats
 
     void EndApproach(World w,CharacterId animal)
     {
-        if(autoApproach.Remove(animal) && Member(w,animal) is {} c &&
-            w.Characters.Next[animal.Slot].Task==(byte)CharacterTask.GoTo &&
-            !Directed(c)) Stop(w,animal);
+        if(!autoApproach.Remove(animal,out var route) || Member(w,animal) is not {} c ||
+           Directed(c)) return;
+        ref var hot=ref w.Characters.Next[animal.Slot];
+        if(hot.Task==(byte)CharacterTask.GoTo) Stop(w,animal);
+        // Stop clears the path but preserves momentum. Do not coast through a
+        // body or a shop counter when the action opens before the route ends.
+        if(route.Task is (CharacterTask.Loot or CharacterTask.Talk) &&
+           hot.Task==(byte)CharacterTask.Idle)
+        {
+            hot.Velocity=Vector3.Zero;
+            c.AgentSpeed=0;
+        }
     }
 
     // Do not submit a second, humanoid path for a passenger. Keep its goal
@@ -59,7 +69,8 @@ public sealed partial class Seats
                 if((hot.Flags&7)!=0) return;
                 if(beast.WalkEnd is WalkEnd.Finished or WalkEnd.Failed)
                 {
-                    if(prior.Outside || beast.WalkEnd==WalkEnd.Failed)
+                    if(prior.Outside) { Denied(w,id,animal,goal); return; }
+                    if(beast.WalkEnd==WalkEnd.Failed)
                         MovementSystem.FailWalk(w,id.Slot);
                     else MovementSystem.FinishWalk(w,id.Slot);
                     autoApproach.Remove(animal);
@@ -74,12 +85,31 @@ public sealed partial class Seats
         if(door.HasValue && door.Value==goal)
         {
             // The building excludes this animal and there is no door point.
-            EndApproach(w,animal);
-            MovementSystem.FailWalk(w,id.Slot);
+            Denied(w,id,animal,goal);
             return;
         }
         autoApproach[animal]=new Route(task,target,goal,door.HasValue);
-        MovementSystem.GoToAt(t,animal.Slot,door??goal,hot.Mode);
+        // Meitou brakes for the last path point, not for ArriveWithin.
+        // Leave the actual target and building check intact. Only shorten a
+        // walk to a valid spot on this floor; otherwise use the native path.
+        var waypoint=door??goal;
+        if(!door.HasValue && within>3 && task is (CharacterTask.Loot or CharacterTask.Talk))
+        {
+            var toward=hot.Position-goal;
+            toward.Y=0;
+            if(toward.LengthSquared()>within*within)
+            {
+                var stop=goal+Vector3.Normalize(toward)*(within-2);
+                stop.Y=w.Walkability.GroundHeight(stop.X,stop.Z,hot.Position.Y);
+                if(float.IsFinite(stop.Y) && Math.Abs(stop.Y-goal.Y)<(task==CharacterTask.Loot?19:34) &&
+                    w.Walkability.IsWalkable(stop.X,stop.Z,stop.Y) && !Outside(w,animal,stop))
+                {
+                    waypoint=stop;
+                    within=0;
+                }
+            }
+        }
+        MovementSystem.GoToAt(t,animal.Slot,waypoint,hot.Mode);
         beast.ArriveWithin=door.HasValue?0:within;
     }
 
@@ -112,7 +142,20 @@ public sealed partial class Seats
         }
         if(named && task!=CharacterTask.Treat)
         {
-            Drive(w,id,animal,other,Position(w,other),task);
+            // Stop just inside the same radius used by the native action.
+            bool talk=task==CharacterTask.Talk;
+            float radius=talk || AshenRiders.Reach.Applies(w,id.Slot,other.Slot)
+                ? AshenRiders.Reach.Radius(w,other.Slot,true,talk):0;
+            var at=Position(w,other);
+            var delta=at-Position(w,animal);
+            if(Math.Abs(delta.Y)>=(talk?35:20)) radius=0;
+            if(delta.X*delta.X+delta.Z*delta.Z<radius*radius)
+            {
+                EndApproach(w,animal);
+                return true;
+            }
+            float within=Math.Max(0,radius-1);
+            Drive(w,id,animal,other,at,task,within);
             return true;
         }
         if((who.Flags&7)==0)

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Meitou.Data.Ui;
+using Meitou.Game.Host.Input;
 using Meitou.Game.Ui;
 using Meitou.Modding;
 using Meitou.Simulation;
@@ -15,16 +16,12 @@ public sealed record Assign(CharacterId Rider,CharacterId Animal,bool Remove) : 
 public sealed record SquadOrder(int Squad,bool Mount) : SimCommand, IPausedCommand;
 public enum ActionKind { Mount, Cancel, Dismount, Disabled }
 public sealed record RideOrder(CharacterId Rider,ActionKind Action,CharacterId? Animal=null) : SimCommand, IPausedCommand;
-public sealed record MountAid(CharacterId Rider,CharacterId Animal,bool Cancel) : SimCommand, IPausedCommand;
-
 // Replaced as a whole on publish. UI callbacks never touch live simulation objects.
 internal sealed class Roster
 {
     internal readonly HashSet<CharacterId> Mounted = new(), Pending = new(), Animals = new();
     internal readonly Dictionary<CharacterId,string> People = new(), Assigned = new();
     internal readonly Dictionary<CharacterId,CharacterId> Owners = new();
-    internal readonly Dictionary<CharacterId,CharacterId> Mounts = new();
-    internal readonly HashSet<CharacterId> Treating = new();
     internal readonly Dictionary<CharacterId,MountedPose> Poses=new();
     internal ActionKind Action(CharacterId id) => Mounted.Contains(id) ? ActionKind.Dismount :
         Pending.Contains(id) ? ActionKind.Cancel : Assigned.ContainsKey(id) ? ActionKind.Mount : ActionKind.Disabled;
@@ -39,7 +36,10 @@ public sealed partial class Entry : IMod, IUiExtension, IPoseModifier
     public void Initialize(ModContext c)
     {
         Text.Load(c.Folder,c.Language);
+        Saddle.TravelMaterial=c.Data.Find("5-AshenRiders.mod");
+        Saddle.CombatMaterial=c.Data.Find("6-AshenRiders.mod");
         Settings.Register(c);
+        RegisterKeys(c);
         c.AddSystem("seats", _ => new Seats(this,c.Log), SystemAnchor.End);
         c.AddUi(this);
         c.AddPoseModifier(this);
@@ -52,18 +52,41 @@ public sealed partial class Entry : IMod, IUiExtension, IPoseModifier
 
     public void Register(UiRegistration reg) => reg.AddCharacterMenuVerbs(Menu);
 
+    void RegisterKeys(ModContext context)
+    {
+        foreach(bool squad in new[]{false,true})
+        foreach(bool mount in new[]{true,false})
+        {
+            string name=(squad?"Squad":"Rider")+(mount?"MountKey":"DownKey");
+            var mods=KeyModifiers.Ctrl|(squad?KeyModifiers.Shift:KeyModifiers.None);
+            context.AddKeyAction(name,T(name),key=>Shortcut(key,squad,mount),
+                Binding.Of(mount?Meitou.Game.Host.Input.Key.M:Meitou.Game.Host.Input.Key.U).With(mods));
+        }
+    }
+
+    internal void Shortcut(ModKeyContext key,bool squad,bool mount)
+    {
+        if(Settings.Current.Get("Hotkeys")==0 || key.Snapshot is not {} snap) return;
+        if(squad)
+        {
+            if(snap.PlayerSquads.Any(t=>t.Id==snap.ActiveSquad))
+                key.Enqueue(new SquadOrder(snap.ActiveSquad,mount){Tick=key.Tick});
+            return;
+        }
+        if(key.Selected is not {Count:1}) return;
+        var id=key.Selected[0];
+        var action=Current.Action(id);
+        if(mount ? action==ActionKind.Mount : action is ActionKind.Dismount or ActionKind.Cancel)
+            key.Enqueue(new RideOrder(id,action){Tick=key.Tick});
+    }
+
     internal IEnumerable<UiMenuVerb> Menu(UiMenuContext c)
     {
         var v=Current;
         if(c.Selected.Count!=1 || !v.People.TryGetValue(c.Selected[0],out var name)) yield break;
         var id=c.Selected[0];
         var target=c.Target.Id;
-        if(v.Mounts.TryGetValue(id,out var mount) && (target==mount || target==id))
-        {
-            bool cancel=v.Treating.Contains(id);
-            yield return new UiMenuVerb(T(cancel?"EndAid":"Aid"),
-                ()=>c.Enqueue(new MountAid(id,mount,cancel){Tick=c.Tick}));
-        }
+        // Meitou supplies First Aid, Robotics and Splint Injuries with its own checks.
         if(!v.Animals.Contains(target)) yield break;
         var action=v.Action(id);
         if(action is ActionKind.Disabled or ActionKind.Mount) action=ActionKind.Mount;

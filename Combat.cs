@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -12,7 +13,7 @@ using Meitou.Simulation.Player;
 namespace AshenRiders;
 
 internal readonly record struct MountedPose(Vector3 Pelvis,float Lift,float HalfWidth,bool Packed,float Size,
-    float Yaw=0,float Lean=0,bool Combat=false);
+    float Yaw=0,float Lean=0,bool Combat=false,LegFit Legs=default,Stirrups Irons=default);
 
 public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICombatHitFilter
 {
@@ -33,10 +34,20 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
         static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions,MethodBase original)
         {
             var barrel=AccessTools.Method(typeof(CombatSystem),"Barrel");
-            int calls=0;
+            bool fire=original.Name=="ApplyFire";
+            int calls=0,spreads=0;
             foreach(var op in instructions)
             {
                 yield return op;
+                if(fire && op.operand is MethodInfo {Name:"Deviation"} method &&
+                   method.DeclaringType?.Name=="RangedFormulas")
+                {
+                    spreads++;
+                    yield return new CodeInstruction(OpCodes.Ldarg_1);
+                    yield return new CodeInstruction(OpCodes.Ldarg_2);
+                    yield return new CodeInstruction(OpCodes.Ldfld,AccessTools.Field(typeof(Effect),"Source"));
+                    yield return CodeInstruction.Call(typeof(Seats),nameof(MountedDeviation));
+                }
                 if(!op.Calls(barrel)) continue;
                 calls++;
                 yield return new CodeInstruction(OpCodes.Ldarg_1);
@@ -46,6 +57,7 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
                 yield return CodeInstruction.Call(typeof(Crossbow),nameof(FromSeat));
             }
             if(calls!=1) throw new InvalidOperationException("AR: incompatible projectile origin");
+            if(fire && spreads!=1) throw new InvalidOperationException("AR: incompatible bolt deviation");
         }
 
         static Vector3 FromSeat(Vector3 source,World w,int index)
@@ -68,8 +80,37 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
         (rider.Orders&(CharacterOrders.Ranged|CharacterOrders.Passive))==CharacterOrders.Ranged &&
         rider.Fighter?.Crossbow!=null;
 
-    // A player's MoveOrder ends combat on the selected actor. On the road
-    // ask the game's chooser for a known enemy, never an arbitrary nearby NPC.
+    // CombatSystem processes the original MoveOrder independently of GiveMove.
+    // Let it disengage the mount just as if the player had selected the mount.
+    // Do not change the shared input batch, Stop, queued orders or melee orders.
+    [HarmonyPatch(typeof(CombatSystem),nameof(CombatSystem.Inputs))]
+    static class MountedMove
+    {
+        static void Prefix(CombatSystem __instance,World world,ref IReadOnlyList<SimCommand> commands)
+        {
+            if(commands.Count==0 || world.SystemOf<Seats>() is not {} seats || seats.Mounted.Count==0) return;
+            List<SimCommand> batch=null;
+            for(int i=0;i<commands.Count;i++)
+            {
+                if(commands[i] is not MoveOrder {Queued:false} move) continue;
+                List<CharacterId> targets=null;
+                var ids=world.Ordered(move,move.Characters);
+                for(int j=0;j<ids.Count;j++)
+                {
+                    var id=ids[j];
+                    if(!seats.Mounted.TryGetValue(id,out var mount) || Member(world,id) is not {} rider ||
+                       !FireAtWill(rider) || !__instance.StateOf(id).Ranged) continue;
+                    (targets??=new(ids))[j]=mount;
+                }
+                if(targets==null) continue;
+                batch??=new(commands);
+                batch[i]=move with {Characters=targets.Distinct().ToArray()};
+            }
+            if(batch!=null) commands=batch;
+        }
+    }
+
+    // On the road ask the game's chooser for a known enemy.
     static void WatchRoad(World w,CombatSystem combat,CharacterId id,CharacterId animal,
         CharacterCold rider,CombatSlot state,float lift)
     {
@@ -119,6 +160,42 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
             Member(world,animal) is {} beast && Directed(beast) &&
             Member(world,ask.Attacker) is {} rider && rider.Orders.HasFlag(CharacterOrders.Passive)) return false;
         return Allowed(world,ask.Attacker,ask.Target,ask.Picked);
+    }
+
+    // Hold the bolt until the rider actually faces the target. State 3 is
+    // Meitou's waiting pose: no aim animation and no aiming XP yet.
+    [HarmonyPatch(typeof(CombatSystem),"Aim")]
+    static class TurnBeforeAim
+    {
+        static bool Prefix(World world,int i,int t,ref CombatSlot s)
+        {
+            if(world.SystemOf<Seats>() is not {} seats ||
+                !seats.Mounted.TryGetValue(world.Characters.IdOf(i),out var animal) ||
+                !seats.poses.TryGetValue(world.Characters.IdOf(i),out var pose)) return true;
+            var table=world.Characters;
+            var mount=table.Previous[animal.Slot];
+            var d=table.Previous[t].Position-mount.Position;
+            float error=MathF.IEEERemainder(MathF.Atan2(d.X,d.Z)-mount.Yaw-pose.Yaw,MathF.Tau);
+            if(Math.Abs(error)<AimTolerance || d.X*d.X+d.Z*d.Z<.01f) return true;
+            s.RangedState=3;
+            return false;
+        }
+    }
+
+    const float FollowThrough=.16f;
+    const float AimTolerance=.13f;
+    const float SwivelSpeed=4*MathF.PI;
+
+    [HarmonyPatch(typeof(CombatSystem),"Reload")]
+    static class ReturnBeforeReload
+    {
+        static bool Prefix(World world,int i,ref CombatSlot s,CharacterCold cold,ref float dt)
+        {
+            if(s.ShotTick>0 && s.RangedState!=2 && world.SystemOf<Seats>() is {} seats &&
+               seats.poses.TryGetValue(world.Characters.IdOf(i),out var pose) &&
+               ((world.Tick-s.ShotTick)*world.TickSeconds<FollowThrough || Math.Abs(pose.Yaw)>=.01f)) return false;
+            return AdvanceReload(world,i,cold,ref s,ref dt);
+        }
     }
 
     // Recheck the toggles even if the player changes them after acquiring a target.
@@ -174,6 +251,8 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
         var ranged=combat.RangedPoseOf(id,w.Tick,w.TickSeconds);
         bool shooting=ranged.HasValue || state.Ranged;
         bool reload=ranged?.Item1==RangedPose.Reload;
+        float sinceShot=state.ShotTick>0?(w.Tick-state.ShotTick)*w.TickSeconds:float.MaxValue;
+        bool returning=shooting && state.Loaded<=0 && sinceShot>=FollowThrough;
         ref var hot=ref t.Next[animal.Slot];
         bool directed=Directed(beast);
         if(directed && task==CharacterTask.Idle) WatchRoad(w,combat,id,animal,rider,state,basePose.Lift);
@@ -185,7 +264,13 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
             target=rider.Running?.Target ?? rider.OrderQueue.Front?.Target ?? CharacterId.None;
         if(shooting || directed || hold || target.IsNone || reacting) EndApproach(w,animal);
         if(shooting && !directed && combat.StateOf(animal).Approaching) Stop(w,animal);
-        if(ranged.HasValue) poses[id]=basePose with {Yaw=0,Lean=0,Combat=true};
+        float step=SwivelSpeed*w.TickSeconds;
+        if(shooting)
+        {
+            // Keep the last heading across target loss during the shot.
+            float back=basePose.Yaw-Math.Clamp(basePose.Yaw,-step,step);
+            poses[id]=basePose with {Yaw=reload?0:sinceShot<FollowThrough?basePose.Yaw:back,Lean=0,Combat=true};
+        }
         if(target.IsNone || target==animal || target==id || !t.TryResolveNext(target,out _)) return;
         var delta=Position(w,target)-hot.Position;
         float horizontal=MathF.Sqrt(delta.X*delta.X+delta.Z*delta.Z);
@@ -194,14 +279,19 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
         // the target. During a player move only the rider swivels to shoot.
         if(!directed)
         {
-            float step=4*MathF.PI*w.TickSeconds;
             float turn=Math.Clamp(yaw,-step,step);
             hot.Yaw=MathF.IEEERemainder(hot.Yaw+turn,MathF.Tau);
             yaw-=turn;
         }
         if(shooting)
         {
-            poses[id]=basePose with {Yaw=reload?0:yaw,Lean=0,Combat=true};
+            if(reload || returning) return;
+            if(directed && sinceShot<FollowThrough) return;
+            // Keep the same shoulder when the target crosses directly behind.
+            if(Math.Abs(yaw)>MathF.PI-AimTolerance*.45f && Math.Abs(basePose.Yaw)>MathF.PI*.5f)
+                yaw=MathF.CopySign(Math.Abs(yaw),basePose.Yaw);
+            float swivel=directed ? basePose.Yaw+Math.Clamp(yaw-basePose.Yaw,-step,step) : 0;
+            poses[id]=basePose with {Yaw=swivel,Lean=0,Combat=true};
             return;
         }
         float reach=Reach(combat,in state,rider)+CombatSteering.Radius(t.Cold(target.Slot));

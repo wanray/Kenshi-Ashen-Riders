@@ -24,15 +24,17 @@ static class Reach
     }
 
 
-    internal static float Distance(float metres,bool stopped,bool counter)=>
-        Math.Min(150,10*(stopped?2*metres:metres+(counter?1:0)));
+    internal static float Distance(float metres,bool counter)=>
+        Math.Min(150,10*(metres+(counter?1:0)));
 
-    static bool Mounted(World w,int actor,ref bool stopped)
+    static bool Mounted(World w,int actor)=>
+        w.SystemOf<Seats>() is {} seats && seats.Mounted.ContainsKey(w.Characters.IdOf(actor));
+
+    internal static float Radius(World w,int target,bool ride,bool talk)
     {
-        if(w.SystemOf<Seats>() is not {} seats || !seats.Mounted.TryGetValue(w.Characters.IdOf(actor),out var id) ||
-            !w.Characters.TryResolveNext(id,out var slot)) return false;
-        stopped=(w.Characters.Next[slot].Flags&7)==0;
-        return true;
+        string key=talk?(ride?"RideTalk":"FootTalk"):(ride?"RideLoot":"FootLoot");
+        return Distance(Settings.Current.Get(key),talk && Talk.Counter(w,target))+
+            CombatSteering.Radius(w.Characters.Cold(target));
     }
 
     [HarmonyPatch(typeof(CarrySystem),"LootReach",new[]{typeof(World),typeof(int),typeof(int),typeof(bool)})]
@@ -41,9 +43,7 @@ static class Reach
         static void Postfix(World world,int looter,int target,bool stopped,ref float __result)
         {
             if(!Applies(world,looter,target)) return;
-            bool ride=Mounted(world,looter,ref stopped);
-            float d=Settings.Current.Get(ride?"RideLoot":"FootLoot");
-            __result=Distance(d,stopped,false)+CombatSteering.Radius(world.Characters.Cold(target));
+            __result=Radius(world,target,Mounted(world,looter),false);
         }
     }
 
@@ -52,7 +52,7 @@ static class Reach
     [HarmonyPatch(typeof(DialogueSystem),"InTalkRange")]
     static class Talk
     {
-        static readonly Func<World,int,bool> Counter=AccessTools.Method(typeof(DialogueSystem),"CounterReach")
+        internal static readonly Func<World,int,bool> Counter=AccessTools.Method(typeof(DialogueSystem),"CounterReach")
             .CreateDelegate<Func<World,int,bool>>();
 
         static void Postfix(World world,int talker,int target,ref bool __result)
@@ -61,11 +61,7 @@ static class Reach
             if(!t.Cold(talker).IsPlayer) return;
             var a=t.Next[talker];
             var b=t.Next[target];
-            bool stopped=(a.Flags&7)==0;
-            bool ride=Mounted(world,talker,ref stopped);
-            float d=Settings.Current.Get(ride?"RideTalk":"FootTalk");
-            if(!ride && d==2.1f) return;
-            float radius=Distance(d,stopped,!stopped && Counter(world,target))+CombatSteering.Radius(t.Cold(target));
+            float radius=Radius(world,target,Mounted(world,talker),true);
             var delta=a.Position-b.Position;
             __result=Math.Abs(delta.Y)<35 && delta.X*delta.X+delta.Z*delta.Z<radius*radius;
         }

@@ -8,7 +8,7 @@ using Meitou.Simulation.FirstAid;
 using Meitou.Simulation.Items;
 using Meitou.Simulation.Movement;
 using Meitou.Simulation.Production;
-using static AshenRiders.Text;
+using System.Reflection.Emit;
 
 namespace AshenRiders;
 
@@ -45,6 +45,8 @@ public sealed partial class Seats
             AccessTools.Method(typeof(FirstAidSystem),name,signature.Length==0?null:signature).CreateDelegate<T>();
         internal static readonly Action<World,int,CharacterId,bool> Begin=Bind<Action<World,int,CharacterId,bool>>("Begin");
         internal static readonly Action<World,int> End=Bind<Action<World,int>>("End",typeof(World),typeof(int));
+        internal static readonly Func<FirstAidSystem,World,int,CharacterId,float> Splint=
+            Bind<Func<FirstAidSystem,World,int,CharacterId,float>>("SplintOrderDesire");
         internal static readonly Func<CharacterCold,bool> Arm=Bind<Func<CharacterCold,bool>>("HasWorkingArm");
         internal static readonly Func<bool,int> Function=Bind<Func<bool,int>>("FunctionOf");
         internal static readonly Func<CharacterCold,int,(ItemInstance,Inventory)?> Kit=
@@ -54,12 +56,11 @@ public sealed partial class Seats
     }
 
     static bool TreatingMount(World w,CharacterId id,CharacterId animal)=>
-        Member(w,id) is {TreatSplint:false} rider && rider.TreatTarget==animal &&
+        Member(w,id) is {} rider && rider.TreatTarget==animal &&
         w.Characters.Next[id.Slot].Task==(byte)CharacterTask.Treat;
 
     // Only track jobs started by AR. A manual treatment does not depend on the job switch.
     readonly Dictionary<CharacterId,TaskType> automaticAid=new();
-    readonly HashSet<CharacterId> aidCancelled=new();
 
     static bool JobActive(World w,CharacterCold rider,TaskType job) =>
         PermaJobs.SwitchLets(w,rider,job) && PermaJobs.IndexOf(rider,job)>=0;
@@ -75,7 +76,7 @@ public sealed partial class Seats
         if(TreatingMount(w,id,animal))
         {
             if(automaticAid.TryGetValue(id,out var job) &&
-                (!JobActive(w,rider,job) || beast.InCombat || beast.OrderMove))
+                (!JobActive(w,rider,job) || beast.InCombat))
                 EndAid(w,id,animal);
             return;
         }
@@ -83,19 +84,21 @@ public sealed partial class Seats
         if((w.Tick+id.Slot)%15!=0) return;
         bool medic=JobActive(w,rider,TaskType.JobMedic);
         bool repair=JobActive(w,rider,TaskType.JobRepairRobot);
-        if(!medic && !repair) { aidCancelled.Remove(id); return; }
+        bool splint=JobActive(w,rider,TaskType.SplintJob);
+        if(!medic && !repair && !splint) return;
         if(w.SystemOf<FirstAidSystem>() is not {} system) return;
         var (organic,mechanical)=Needs(system,beast);
-        if(!organic && !mechanical) { aidCancelled.Remove(id); return; }
-        if(aidCancelled.Contains(id) || rider.InCombat || beast.InCombat ||
+        bool leg=splint && Aid.Splint(system,w,id.Slot,animal)>0;
+        if(!organic && !mechanical && !leg) return;
+        if(rider.InCombat || beast.InCombat ||
            rider.StaggeredUntil>w.Tick || rider.JobsWaitUntil>w.Tick || !Aid.Arm(rider) ||
-           beast.OrderMove || beast.OrderQueue.Front!=null || rider.OrderQueue.Front!=null ||
-           !rider.TreatTarget.IsNone || w.Characters.Next[animal.Slot].Velocity.LengthSquared()>
-              system.Settings.StillSpeed*system.Settings.StillSpeed) return;
+           (beast.OrderQueue.Front!=null && !Directed(beast)) || rider.OrderQueue.Front!=null ||
+           !rider.TreatTarget.IsNone || w.Characters.Next[id.Slot].Task!=(byte)CharacterTask.Idle) return;
         if(organic && medic && HasKit(rider,false)) automaticAid[id]=TaskType.JobMedic;
         else if(mechanical && repair && HasKit(rider,true)) automaticAid[id]=TaskType.JobRepairRobot;
+        else if(leg) automaticAid[id]=TaskType.SplintJob;
         else return;
-        Aid.Begin(w,id.Slot,animal,false);
+        Aid.Begin(w,id.Slot,animal,automaticAid[id]==TaskType.SplintJob);
     }
 
     static (bool Organic,bool Mechanical) Needs(FirstAidSystem system,CharacterCold beast) =>
@@ -104,37 +107,44 @@ public sealed partial class Seats
     static bool HasKit(CharacterCold rider,bool mechanical) =>
         Aid.Kit(rider,Aid.Function(mechanical)).HasValue;
 
-    void GiveAid(World w,MountAid order)
+    // Only the seated medic and their own mount share a frame of reference.
+    // Other medics still require the patient to stand still.
+    [HarmonyPatch(typeof(FirstAidSystem),"AskToStandStill")]
+    static class KeepRiding
     {
-        var id=order.Rider;
-        var animal=order.Animal;
-        if(!Mounted.TryGetValue(id,out var current) || current!=animal) return;
-        if(order.Cancel)
+        static bool Prefix(World world,int medic,int patient)=>
+            world.SystemOf<Seats>() is not {} seats ||
+            !seats.Mounted.TryGetValue(world.Characters.IdOf(medic),out var mount) || mount.Slot!=patient;
+    }
+
+    [HarmonyPatch(typeof(FirstAidSystem),"Act")]
+    static class RelativeVelocity
+    {
+        static float PatientSpeed(float speed,World w,int medic,int patient)=>
+            speed>0 && w.SystemOf<Seats>() is {} seats &&
+            seats.Mounted.TryGetValue(w.Characters.IdOf(medic),out var mount) && mount.Slot==patient ? 0:speed;
+
+        // Only adjust the second speed test (patient). Reuse the slot loads
+        // from the two Velocity reads; no changes to movement or shared settings.
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
-            if(TreatingMount(w,id,animal)) aidCancelled.Add(id);
-            EndAid(w,id,animal);
-            return;
+            var code=new List<CodeInstruction>(instructions);
+            var speed=AccessTools.Method(typeof(FirstAidSystem),"Speed2");
+            var slots=new List<CodeInstruction>();
+            for(int i=0;i<code.Count;i++)
+            {
+                yield return code[i];
+                if(!code[i].Calls(speed)) continue;
+                if(i<3 || !code[i-3].IsLdloc() || !code[i-1].LoadsField(AccessTools.Field(typeof(CharacterHot),"Velocity")))
+                    throw new InvalidOperationException("AR: incompatible aid velocity");
+                slots.Add(code[i-3].Clone());
+                if(slots.Count!=2) continue;
+                yield return new CodeInstruction(OpCodes.Ldarg_1);
+                yield return slots[0];
+                yield return slots[1];
+                yield return CodeInstruction.Call(typeof(RelativeVelocity),nameof(PatientSpeed));
+            }
+            if(slots.Count!=2) throw new InvalidOperationException("AR: incompatible aid checks");
         }
-        if(TreatingMount(w,id,animal)) return;
-        var rider=Member(w,id);
-        var beast=Member(w,animal);
-        if(!Available(rider) || !Available(beast) || rider.InCombat || beast.InCombat ||
-           rider.StaggeredUntil>w.Tick || !Aid.Arm(rider) || w.SystemOf<FirstAidSystem>() is not {} system)
-        {
-            ui.Notes.Enqueue(T("AidUnavailable"));
-            return;
-        }
-        var (organic,mechanical)=Needs(system,beast);
-        if(!organic && !mechanical) { ui.Notes.Enqueue(T("AidHealthy",beast.Name)); return; }
-        if(!(organic && HasKit(rider,false)) && !(mechanical && HasKit(rider,true)))
-        {
-            ui.Notes.Enqueue(T("AidNoKit",rider.Name));
-            return;
-        }
-        aidCancelled.Remove(id);
-        automaticAid.Remove(id);
-        Stop(w,animal);
-        Aid.Begin(w,id.Slot,animal,false);
-        ui.Notes.Enqueue(T("AidStarted",rider.Name,beast.Name));
     }
 }

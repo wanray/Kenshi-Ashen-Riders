@@ -81,6 +81,7 @@ public sealed partial class Seats
                 continue;
             }
             Mounted[id]=animal;
+            if(!LegsReady(rider) || !LegsReady(beast)) { Down(w,id); continue; }
             Seat(w,id,animal,rider,beast);
         }
         Publish(w);
@@ -104,7 +105,7 @@ public sealed partial class Seats
     public void Write(Stream stream)
     {
         using var output=new BinaryWriter(stream,Encoding.UTF8,true);
-        output.Write(pausedFollow.Count==0?2:3);
+        output.Write(charged.Count>0?4:pausedFollow.Count==0?2:3);
         output.Write(initialized);
         foreach(var table in new[]{Pairs,Active})
         {
@@ -118,7 +119,7 @@ public sealed partial class Seats
             output.Write(p.Athletics);
             output.Write(p.Dexterity);
         }
-        if(pausedFollow.Count==0) return;
+        if(pausedFollow.Count==0 && charged.Count==0) return;
         output.Write(pausedFollow.Count);
         foreach(var (animal,order) in pausedFollow)
         {
@@ -126,13 +127,14 @@ public sealed partial class Seats
             output.Write(order.Target);
             output.Write(order.Guard);
         }
+        if(charged.Count>0) WriteCharges(output);
     }
 
     public void Read(Stream stream)
     {
         using var input=new BinaryReader(stream,Encoding.UTF8,true);
         int version=input.ReadInt32();
-        if(version is not (1 or 2 or 3)) throw new InvalidDataException("AR version");
+        if(version is not (1 or 2 or 3 or 4)) throw new InvalidDataException("AR version");
         bool ready=input.ReadBoolean();
         var pairs=ReadTable(input);
         var active=ReadTable(input);
@@ -148,7 +150,7 @@ public sealed partial class Seats
                 throw new InvalidDataException("AR training");
         }
         pausedFollow.Clear();
-        int orders=version==3?input.ReadInt32():0;
+        int orders=version>=3?input.ReadInt32():0;
         if(orders<0 || orders>2*active.Count) throw new InvalidDataException("AR follow count");
         var mounts=new HashSet<ulong>(active.Values);
         for(int i=0;i<orders;i++)
@@ -158,19 +160,30 @@ public sealed partial class Seats
                 !pausedFollow.TryAdd(animal,(target,input.ReadBoolean())))
                 throw new InvalidDataException("AR follow");
         }
+        ReadCharges(input,version);
         Pairs=pairs;
         Active=active;
         initialized=ready;
         automaticAid.Clear();
-        aidCancelled.Clear();
         Pending.Clear();
         autoApproach.Clear();
+        inaccessible.Clear();
         Mounted.Clear();
     }
 
     public void Hash(ref StateHasher h)
     {
         h.Add(initialized?1:0);
+        h.Add(charged.Count);
+        foreach(var (key,bolt) in charged)
+        {
+            h.Add(key);
+            h.Add(bolt.Weapon.Length);
+            foreach(char c in bolt.Weapon) h.Add((int)c);
+            h.Add(bolt.Ammo.Length);
+            foreach(char c in bolt.Ammo) h.Add((int)c);
+            h.Add(bolt.Count);
+        }
         h.Add(pausedFollow.Count);
         foreach(var (animal,order) in pausedFollow)
         {
@@ -180,11 +193,6 @@ public sealed partial class Seats
         foreach(var (id,job) in automaticAid.OrderBy(p=>p.Key.Slot))
         {
             h.Add(id.Slot); h.Add(id.Generation); h.Add((int)job);
-        }
-        h.Add(aidCancelled.Count);
-        foreach(var id in aidCancelled.OrderBy(i=>i.Slot))
-        {
-            h.Add(id.Slot); h.Add(id.Generation);
         }
         h.Add(credit.Count);
         foreach(var (id,p) in credit)

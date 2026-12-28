@@ -34,12 +34,21 @@ public class Settings
         value=Math.Clamp(value,c.Min,c.Max);
         if(key is "FootLoot" or "FootTalk" or "RideLoot" or "RideTalk")
         {
-            float next=MathF.Ceiling(c.Min);
-            // Native arrow keys supply a single 0.1 m tick. Advance to
-            // the next allowed mark so the control never sticks at minimum.
+            // Keep the original minimum, the exact new default and whole metres.
+            float standard=2*c.Min;
             if(!restoring && Math.Abs(Math.Abs(c.Value-value)-.1f)<.0001f)
-                value=value>c.Value?MathF.Floor(c.Value)+1:MathF.Ceiling(c.Value)-1;
-            else value=value<(next+c.Min)*.5f ? c.Min : MathF.Max(next,MathF.Round(value));
+            {
+                bool up=value>c.Value;
+                float whole=up?MathF.Floor(c.Value)+1:MathF.Ceiling(c.Value)-1;
+                value=up ? (c.Value<standard?Math.Min(standard,whole):whole)
+                         : (c.Value>standard?Math.Max(standard,whole):whole);
+            }
+            else
+            {
+                float mark=Math.Max(MathF.Ceiling(c.Min),MathF.Round(value));
+                if(Math.Abs(value-standard)<Math.Abs(value-mark)) mark=standard;
+                value=value-c.Min<Math.Abs(value-mark)?c.Min:mark;
+            }
         }
         else if(!c.Flag) value=MathF.Round(value/c.Step)*c.Step;
         c.Value=Math.Clamp(value,c.Min,c.Max);
@@ -73,6 +82,8 @@ public class Settings
         var src=new Settings();
         var v=src.values;
         string main=T("Options");
+        foreach(var key in new[]{"Legs","Hotkeys","Herbivores","Carnivores","SaddleBonus","BarePenalty"})
+            v[key]=new(key,T(key),main,1,0,1,0){ Hint=T(key+"Hint") };
         v["Straddle"]=new("Straddle",T("Straddle"),main,1,0,1,0);
         v["Falls"]=new("Falls",T("Falls"),main,1,0,1,0){ Hint=T("HitHint") };
         v["HitLimit"]=new("HitLimit",T("HitLimit"),main,80,10,200,1);
@@ -88,8 +99,25 @@ public class Settings
         foreach(string key in new[]{"FootLoot","RideLoot","FootTalk","RideTalk"})
         {
             float start=key.EndsWith("Loot",StringComparison.Ordinal)?1.4f:2.1f;
-            v[key]=new(key,T(key),T("Ranges"),start,start,15,.1f);
+            v[key]=new(key,T(key),T("Ranges"),start*2,start,15,.1f);
         }
+        string bows=T("BowOptions");
+        v["BowBalance"]=new("BowBalance",T("BowBalance"),bows,1,0,1,0){ Hint=T("BowBalanceHint") };
+        v["BowAutoLoad"]=new("BowAutoLoad",T("BowAutoLoad"),bows,1,0,1,0){ Hint=T("BowAutoLoadHint") };
+        v["BowReload"]=new("BowReload",T("BowReload"),bows,10,1,10,1){ Hint=T("BowReloadHint") };
+        foreach(var (kind,walk,run) in new[]{("Light",1.5f,2f),("Old",2f,0f),("Heavy",0f,0f)})
+        {
+            string hint=T(kind+"MoveHint");
+            string w=kind+"Walk",r=kind+"Run";
+            v[w]=new(w,T(w),bows,walk,0,10,.1f){ Hint=hint };
+            v[r]=new(r,T(r),bows,run,0,10,.1f){ Hint=hint };
+        }
+        foreach(var (key,min) in new[]{("BowTooth",30),("BowJunk",40),("BowRanger",50),
+            ("BowOld1",60),("BowOld2",70),("BowSpring",80),("BowEagle",90)})
+            v[key]=new(key,T(key),T("BowStrength"),min,0,150,1){ Hint=T("BowStrengthHint") };
+        foreach(var (key,degrees) in new[]{("SpreadSeatIdle",4f),("SpreadSeatWalk",12f),("SpreadSeatRun",20f),
+            ("SpreadBareIdle",15f),("SpreadBareWalk",22.5f),("SpreadBareRun",30f)})
+            v[key]=new(key,T(key),T("BowSpread"),degrees,0,90,.5f){ Hint=T("BowSpreadHint") };
         var ids=context.Data.OfType(FcsRecordType.AnimalCharacter)
             .SelectMany(a=>a.GetReferences("race")).Select(r=>r.TargetStringId).ToHashSet(StringComparer.Ordinal);
         foreach(var r in context.Data.OfType(FcsRecordType.Race).Where(r=>ids.Contains(r.StringId)).OrderBy(r=>r.StringId,StringComparer.Ordinal))
@@ -102,7 +130,16 @@ public class Settings
             var item=context.Population.Items.Create(record.StringId,1,1);
             if(item?.Contents is not {Width:>0,Height:>0} || !src.races.Keys.Any(id=>item.WearableBy(id,true))) continue;
             string key=Key("Pack_",record.StringId);
-            src.packs[record.StringId]=v[key]=new(key,record.Name,T("Pack"),Compensation(item.ContentsFactor),1,100,1);
+            bool saddle=Saddle.IsSaddle(record.StringId);
+            if(saddle)
+            {
+                string kind=record.StringId==Saddle.Combat?"Combat":"Travel";
+                var recordType=typeof(Meitou.Data.GameRecord);
+                HarmonyLib.AccessTools.Method(recordType,"Translate").Invoke(record,new object[]{T(kind+"Bull")});
+                var strings=(Dictionary<string,string>)HarmonyLib.AccessTools.Property(recordType,"StringTable").GetValue(record);
+                strings["description"]=T(kind+"Description");
+            }
+            src.packs[record.StringId]=v[key]=new(key,record.Name,T("Pack"),saddle?60:Compensation(item.ContentsFactor),1,100,1);
         }
 
         var assembly=AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("AshenRiders.Menu"),AssemblyBuilderAccess.RunAndCollect);

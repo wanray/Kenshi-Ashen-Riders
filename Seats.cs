@@ -38,6 +38,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
             foreach(var animal in squad.Members)
                 if(Member(w,animal) is {Animal:not null} beast)
                 {
+                    if(!riders.ContainsKey(animal)) Saddle.Unridden(w,beast,surfaces);
                     Load.Refresh(w,beast,riders.TryGetValue(animal,out var id)?Member(w,id):null);
                     if(updateSpeed) Load.Limit(w,animal.Slot,beast);
                 }
@@ -79,11 +80,6 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
             v.Assigned[id]=w.Characters.NameOf(animal);
         }
         v.Mounted.UnionWith(Mounted.Keys);
-        foreach(var (id,animal) in Mounted)
-        {
-            v.Mounts[id]=animal;
-            if(TreatingMount(w,id,animal)) v.Treating.Add(id);
-        }
         v.Pending.UnionWith(Pending.Keys);
         foreach(var pair in poses) v.Poses.Add(pair.Key,pair.Value);
         return ui.Current=v;
@@ -152,6 +148,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
         var beast=Member(w,animal);
         if(!Available(beast) || beast.Animal==null || Mounted.ContainsValue(animal) ||
            Pending.Values.Any(request=>request.Animal==animal)) return Refuse(beast);
+        if(!CheckLegs(person,beast,single!=null)) return false;
         Pending.Add(id,(animal,single!=null));
         Brake(w,animal);
         Approach(w,id,animal,true);
@@ -168,6 +165,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
             Cancel(w,id);
             return;
         }
+        if(!CheckLegs(rider,beast,Pending[id].Notify)) { Cancel(w,id); return; }
         var target=Position(w,animal);
         var pos=Position(w,id);
         float reach=MathF.Max(12,beast.FootprintRadius+rider.FootprintRadius+5);
@@ -192,15 +190,21 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
         }
     }
 
-    void Seat(World w,CharacterId id,CharacterId animal,CharacterCold rider,CharacterCold beast)
+    readonly Surfaces surfaces=new(log);
+    readonly Dictionary<CharacterId,SeatKey> fittedFor=new();
+    void Seat(World w,CharacterId id,CharacterId animal,CharacterCold rider,CharacterCold beast,bool refresh=true)
     {
         var hot=w.Characters.Next[animal.Slot];
         ref var who=ref w.Characters.Next[id.Slot];
-        if(rider.ModHold==null || (poses.TryGetValue(id,out var last) && last.Size>0 &&
-            (last.Packed!=(beast.Inventory?.Backpack!=null) || Math.Abs(last.Size-beast.Animal.Scale(beast.Age))>.01f)))
+        if(refresh) Saddle.Apply(w,id,beast);
+        if(refresh && (rider.ModHold==null || !fittedFor.TryGetValue(id,out var key) ||
+            !key.Matches(beast,rider)))
         {
-            rider.DrawAnchor=Anchor.Fit(w,animal,beast,rider,out var fitted);
-            poses[id]=fitted;
+            var current=SeatKey.For(beast,rider);
+            rider.DrawAnchor=Anchor.Fit(w,animal,beast,rider,surfaces,current,out var fitted);
+            fittedFor[id]=SeatKey.For(beast,rider);
+            var last=poses.GetValueOrDefault(id);
+            poses[id]=fitted with {Yaw=last.Yaw,Lean=last.Lean,Combat=last.Combat};
             rider.ModHold=new CharacterHold(CarrierId.Of(Entry.Key,animal.Slot+1));
         }
         var heading=Quaternion.CreateFromAxisAngle(Vector3.UnitY,hot.Yaw);
@@ -243,8 +247,8 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
     {
         Cancel(w,id);
         if(!Mounted.Remove(id,out var animal)) return;
+        Saddle.Remove(w,id,Member(w,animal));
         EndAid(w,id,animal);
-        aidCancelled.Remove(id);
         var rider=Member(w,id);
         var beast=Member(w,animal);
         ulong key=beast?.LastingId.Value ?? (rider==null?0:Active.GetValueOrDefault(rider.LastingId.Value));
@@ -253,6 +257,9 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
         Release(rider);
         ResumeFollow(w,animal,beast,key,id,rider,riderKey);
         poses.Remove(id);
+        fittedFor.Remove(id);
+        foreach(var blocked in inaccessible.Keys.Where(k=>k.Item1==id).ToArray()) inaccessible.Remove(blocked);
+        if(rider!=null) rider.Replan=true;
         EndApproach(w,animal);
         parts.Remove(id);
         falls.TryRemove(id,out _);
@@ -304,7 +311,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
         foreach(var (id,animal) in Mounted)
             if(id.Slot>=part.Start && id.Slot<part.End && Member(w,id) is {} rider &&
                 Member(w,animal) is {} beast && rider.ModHold?.By.Owner==Owner)
-                Seat(w,id,animal,rider,beast);
+                Seat(w,id,animal,rider,beast,refresh:false);
     }
 
     public void Inputs(World w,IReadOnlyList<SimCommand> commands)
@@ -313,7 +320,6 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
         {
             switch(cmd)
             {
-                case MountAid aid: GiveAid(w,aid); break;
                 case Assign assign: Change(w,assign); break;
                 case RideOrder single:
                     if(single.Action==ActionKind.Mount) Start(w,single.Rider,single);
@@ -337,12 +343,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
                     }
                     break;
                 case MoveOrder move:
-                    foreach(var id in w.Ordered(move,move.Characters))
-                    {
-                        Pending.Remove(id);
-                        if(Mounted.TryGetValue(id,out var patient)) EndAid(w,id,patient);
-                        else if(riders.TryGetValue(id,out var doctor)) EndAid(w,doctor,id);
-                    }
+                    foreach(var id in w.Ordered(move,move.Characters)) Pending.Remove(id);
                     break;
             }
         }
