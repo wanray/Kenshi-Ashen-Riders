@@ -51,8 +51,9 @@ public sealed partial class Seats : ICombatHitObserver
     {
         foreach(var id in Mounted.Keys)
         {
-            if(Member(w,id)?.Medical?.Parts is not {} body) continue;
-            float threshold=Saddle.Threshold(Member(w,Mounted[id]));
+            if(Actor(w,id)?.Medical?.Parts is not {} body) continue;
+            var animal=Mounted[id];
+            float threshold=Saddle.Threshold(Actor(w,animal)??RidingAnimal(w,animal));
             if(!parts.TryGetValue(id,out var maxima) || maxima.Length!=body.Count)
                 parts[id]=maxima=new float[body.Count];
             for(int i=0;i<body.Count;i++)
@@ -84,23 +85,92 @@ public sealed partial class Seats : ICombatHitObserver
         internal static readonly Stagger Apply=AccessTools.Method(typeof(CombatSystem),"Stagger").CreateDelegate<Stagger>();
     }
 
+    // Some stances only define a heavy chest reaction from one side.
+    // Probe the native selector before applying a single stagger, without a second hit.
+    static void HeavyReaction(World w,CombatSystem combat,ref CombatSlot slot,CharacterId id,
+        CharacterCold victim,bool behind,bool bolt)
+    {
+        slot.HitPart=Impact.Chest(victim.Medical);
+        if(slot.HitPart>=0 && combat.StumbleChooser is {} choose)
+        {
+            var part=victim.Medical.Parts[slot.HitPart].Template.StringId;
+            if(choose(victim,part,true,behind?1:0,.5f)==null &&
+               choose(victim,part,true,behind?0:1,.5f)!=null)behind=!behind;
+        }
+        slot.HitBehind=behind;
+        if(!slot.Down && !victim.Medical.Incapacitated && !victim.Medical.Prone &&
+           slot.StunUntil>w.Tick)slot.StumbleClip=-1;
+        Reaction.Apply(combat,w,ref slot,id.Slot,victim,true,(int)w.Tick,(ulong)w.Tick,bolt);
+    }
+
     // Hit callbacks may run during combat resolution. Detach once in the next serial phase.
     void ApplyFalls(World w)
     {
-        if(Settings.Current.Get("Legs")!=0)
-            foreach(var (id,animal) in Mounted)
-                if(!LegsReady(Member(w,id)) || !LegsReady(Member(w,animal)))
-                    falls.TryAdd(id,false);
-        if(falls.IsEmpty) return;
+        foreach(var (id,animal) in Mounted)
+            if(Actor(w,id) is {} rider && (Actor(w,animal)??RidingAnimal(w,animal)) is {} beast &&
+                (rider.Medical?.Incapacitated==true || beast.Medical?.Incapacitated==true ||
+                 beast.Medical?.Dead==true || !LegsReady(rider) || !LegsReady(beast)))
+                falls.TryAdd(id,false);
+        if(falls.IsEmpty)return;
         foreach(var id in falls.Keys.OrderBy(i=>i.Slot))
+            if(falls.TryRemove(id,out bool bolt))FallNow(w,id,bolt);
+    }
+
+    readonly SortedDictionary<ulong,float> heights=new();
+    void RememberHeight(CharacterCold rider,float units)
+    {
+        if(float.IsFinite(units) && units>=0)heights.TryAdd(rider.LastingId.Value,units/10f);
+    }
+
+    static float FallLimit(float height,float dex,bool conscious)
+    {
+        static float Smooth(float t)
         {
-            if(!falls.TryRemove(id,out bool bolt) || !Mounted.ContainsKey(id)) continue;
-            Down(w,id);
-            var victim=Member(w,id);
-            if(!Available(victim) || victim.StaggeredUntil>w.Tick || w.SystemOf<CombatSystem>() is not {} combat) continue;
-            var slots=Reaction.Slots(combat,w);
-            if((uint)id.Slot<(uint)slots.Length && slots[id.Slot].Generation==id.Generation)
-                Reaction.Apply(combat,w,ref slots[id.Slot],id.Slot,victim,true,(int)w.Tick,(ulong)w.Tick,bolt);
+            t=Math.Clamp(t,0,1);
+            return t<.25f?8*t*t/3:t<=.75f?(t-.125f)/.75f:1-8*(1-t)*(1-t)/3;
         }
+        float ceiling=150*Smooth((height-.5f)/3.5f);
+        float protection=1-.5f*Smooth((height-4)/2);
+        return ceiling*(1-(conscious?Math.Clamp(dex,0,100):0)*protection/100);
+    }
+
+    static readonly Action<ModifierTable,CharacterTable,int,CharacterCold> RefreshRider=
+        AccessTools.Method(typeof(ModifierTable),"Refresh").CreateDelegate<Action<ModifierTable,CharacterTable,int,CharacterCold>>();
+
+    void FallNow(World w,CharacterId id,bool bolt)
+    {
+        if(!Mounted.TryGetValue(id,out var animal))return;
+        var victim=Actor(w,id);
+        var beast=Actor(w,animal)??RidingAnimal(w,animal);
+        float height=heights.GetValueOrDefault(victim?.LastingId.Value??0);
+        runaway.TryGetValue(id,out var escape);
+        Down(w,id);
+        if(victim==null || beast==null || victim.Medical?.Dead!=false ||
+            victim.IsImprisoned || beast.IsImprisoned || !victim.CarriedBy.IsNone || !beast.CarriedBy.IsNone)return;
+        // Rebuild this rider's effective stats without the riding terms removed by Down.
+        RefreshRider(w.Modifiers,w.Characters,id.Slot,victim);
+        float maximum=FallLimit(height,victim.Stats?.Dexterity??0,!victim.Medical.Incapacitated);
+        if(maximum>0)Impact.Fall(w,id,maximum);
+        if(escape!=null)AttackAfterRun(w,id,animal,escape.Wild);
+        if(!Available(victim) || victim.StaggeredUntil>w.Tick || w.SystemOf<CombatSystem>() is not {} combat)return;
+        var slots=Reaction.Slots(combat,w);
+        if((uint)id.Slot<(uint)slots.Length && slots[id.Slot].Generation==id.Generation)
+            HeavyReaction(w,combat,ref slots[id.Slot],id,victim,false,bolt);
+    }
+
+    static int RamFallChance(World w,CharacterId bull)
+    {
+        var beast=Actor(w,bull);
+        return !Saddle.Worn(beast)?80:Saddle.IsCombat(beast.Inventory.Backpack.Record)?0:50;
+    }
+
+    bool TryRamHit(World w,CharacterId rider,CharacterId bull,CharacterId target)
+    {
+        if(EvadesRam(w,bull,target) || !Impact.Ram(w,bull,target))return false;
+        RamReaction(w,bull,target);
+        int chance=RamFallChance(w,bull);
+        if(chance>0 && Rng.Float(Rng.Hash(w.Seed^Rng.StableHash("AshenRiders.Unseat"),
+            Rng.Key(rider),RngPurpose.Combat,(ulong)w.Tick))*100<chance)FallNow(w,rider,false);
+        return true;
     }
 }

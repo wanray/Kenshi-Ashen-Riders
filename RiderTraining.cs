@@ -34,8 +34,9 @@ public sealed partial class Seats
     [HarmonyPatch(typeof(BodySystem),"MovementXp")]
     static class Training
     {
-        // Provisional cadence for the equal-skill katana benchmark, pending a combat replay.
-        const float EquivalentHitsPerSecond=.25f;
+        // Meitou 0.57 test02, KatanaDuel: 13 direct and 26 glancing hits
+        // in 30 seconds for two equal fighters. Normalize before race and level.
+        const float EquivalentHitsPerSecond=(13f+26f*.5f)/(2*30);
 
         static void Prefix(BodySystem __instance,World world,CharacterCold cold,CharacterStats stats,RaceData race,
             MedicalState medical,ref CharacterHot n,float dt,XpService ____xp)

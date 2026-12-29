@@ -16,7 +16,7 @@ public sealed partial class Seats
     // not the persistent assignment. Release clears it even on a forced fall.
     static bool SameRide(CharacterTable table,int self,int other)
     {
-        if(self==other || table.Cold(self) is not {IsPlayer:true} a) return false;
+        if(self==other || table.Cold(self) is not {} a) return false;
         if(a.ModHold is {} rider && rider.By.Owner==Owner && rider.By.Number==other+1) return true;
         return a.Animal!=null && table.Cold(other)?.ModHold is {} passenger &&
             passenger.By.Owner==Owner && passenger.By.Number==self+1;

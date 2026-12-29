@@ -4,6 +4,7 @@ using System.Numerics;
 using HarmonyLib;
 using Meitou.Simulation;
 using Meitou.Simulation.Movement;
+using Meitou.Simulation.Locks;
 using Meitou.Simulation.Player;
 
 namespace AshenRiders;
@@ -12,7 +13,8 @@ public sealed partial class Seats
 {
     // One route per mount. A destination may be a moving character, a work
     // site, a door or just a position. The task always belongs to the rider.
-    readonly record struct Route(CharacterTask Task,CharacterId Target,Vector3 Goal,bool Outside);
+    readonly record struct Route(CharacterTask Task,CharacterId Target,Vector3 Goal,bool Outside,
+        StairStop? Stairs=null);
     readonly Dictionary<CharacterId,Route> autoApproach=new();
     static bool Directed(CharacterCold beast) =>
         beast.OrderQueue.Front?.IsMove==true;
@@ -29,7 +31,7 @@ public sealed partial class Seats
 
     void EndApproach(World w,CharacterId animal)
     {
-        if(!autoApproach.Remove(animal,out var route) || Member(w,animal) is not {} c ||
+        if(!autoApproach.Remove(animal,out var route) || Actor(w,animal) is not {} c ||
            Directed(c)) return;
         ref var hot=ref w.Characters.Next[animal.Slot];
         if(hot.Task==(byte)CharacterTask.GoTo) Stop(w,animal);
@@ -59,6 +61,7 @@ public sealed partial class Seats
 
     void Drive(World w,CharacterId id,CharacterId animal,CharacterId target,Vector3 goal,CharacterTask task,float within=0)
     {
+        if(Actor(w,animal) is not {} mount || Locked(mount,true)) return;
         var t=w.Characters;
         ref var hot=ref t.Next[animal.Slot];
         var beast=t.Cold(animal.Slot);
@@ -66,7 +69,7 @@ public sealed partial class Seats
         {
             if(Vector3.DistanceSquared(prior.Goal,goal)<4)
             {
-                if((hot.Flags&7)!=0) return;
+                if(OnWay(hot.Flags)) return;
                 if(beast.WalkEnd is WalkEnd.Finished or WalkEnd.Failed)
                 {
                     if(prior.Outside) { Denied(w,id,animal,goal); return; }
@@ -80,6 +83,13 @@ public sealed partial class Seats
             if(w.Tick%10!=0) return;
         }
         else if(Directed(beast)) StopOrders(w,animal);
+        // The native entry check also covers shut, unlocked doors in 0.57.
+        int walker=WaitOutside(w,animal,goal)?id.Slot:animal.Slot;
+        if(w.SystemOf<LockSystem>() is {} locks && !locks.CanEnter(w,walker,goal))
+        {
+            Denied(w,id,animal,goal);
+            return;
+        }
         var building=w.Walkability.InteriorNear(goal,10);
         Vector3? door=building==null?null:KeptOutPoint(w,animal.Slot,building,goal);
         if(door.HasValue && door.Value==goal)
@@ -88,11 +98,18 @@ public sealed partial class Seats
             Denied(w,id,animal,goal);
             return;
         }
-        autoApproach[animal]=new Route(task,target,goal,door.HasValue);
+        StairStop? stairs=null;
+        if(door.HasValue && walker==id.Slot && task is not (CharacterTask.Attack or CharacterTask.Follow) &&
+           !FindStairStop(w,building,beast,door.Value,out stairs))
+        {
+            Denied(w,id,animal,goal);
+            return;
+        }
+        autoApproach[animal]=new Route(task,target,goal,door.HasValue,stairs);
         // Meitou brakes for the last path point, not for ArriveWithin.
         // Leave the actual target and building check intact. Only shorten a
         // walk to a valid spot on this floor; otherwise use the native path.
-        var waypoint=door??goal;
+        var waypoint=stairs?.Wait??door??goal;
         if(!door.HasValue && within>3 && task is (CharacterTask.Loot or CharacterTask.Talk))
         {
             var toward=hot.Position-goal;
@@ -132,7 +149,8 @@ public sealed partial class Seats
                     return true;
                 }
         }
-        if(Directed(beast) && rider.OrderQueue.Front==null) return true;
+        if(Directed(beast) && (rider.OrderQueue.Front==null ||
+            rider.OrderQueue.Front.IsMove && WaitOutside(w,animal,rider.OrderQueue.Front.Point)))return true;
         bool named=task is CharacterTask.Talk or CharacterTask.Loot or CharacterTask.Treat;
         if(task==CharacterTask.Treat) other=rider.TreatTarget;
         if(named && (other==animal || other==id || !w.Characters.TryResolveNext(other,out _)))
@@ -148,7 +166,7 @@ public sealed partial class Seats
                 ? AshenRiders.Reach.Radius(w,other.Slot,true,talk):0;
             var at=Position(w,other);
             var delta=at-Position(w,animal);
-            if(Math.Abs(delta.Y)>=(talk?35:20)) radius=0;
+            if(Math.Abs(delta.Y)>=(talk?35:20) || WaitOutside(w,animal,at)) radius=0;
             if(delta.X*delta.X+delta.Z*delta.Z<radius*radius)
             {
                 EndApproach(w,animal);
@@ -158,7 +176,7 @@ public sealed partial class Seats
             Drive(w,id,animal,other,at,task,within);
             return true;
         }
-        if((who.Flags&7)==0)
+        if(!OnWay(who.Flags))
         {
             EndApproach(w,animal);
             return true;

@@ -21,7 +21,7 @@ public sealed partial class Seats
         pace=0;
         if(Settings.Current.Get("BowBalance")==0 || world.SystemOf<Seats>() is not {} seats ||
            !seats.Mounted.TryGetValue(world.Characters.IdOf(slot),out var id)) return false;
-        mount=Member(world,id);
+        mount=Actor(world,id);
         if(mount?.Race==null || mount.Stats==null) return false;
         Vector3 v=world.Characters.Previous[id.Slot].Velocity;
         pace=BowPace(MathF.Sqrt(v.X*v.X+v.Z*v.Z),mount.Race.WalkSpeed,Speed.RunValue(mount.Race,mount.Stats));

@@ -51,7 +51,7 @@ public sealed partial class Seats
         {
             if(world.Characters.Cold(slot) is not {IsPlayer:true,Animal:not null} ||
                world.SystemOf<Seats>() is not {} seats ||
-               !seats.Mounted.ContainsValue(world.Characters.IdOf(slot)))return true;
+               !seats.Mounted.ContainsValue(world.Characters.IdOf(slot)) && !Locked(world.Characters.Cold(slot),false))return true;
             __result=DecisionCheck.No("mounted");
             return false;
         }
@@ -101,6 +101,11 @@ public sealed partial class Seats
     {
         internal static bool Prefix(World world,int slot,OrderEntry order,ref OrderCheck __result)
         {
+            if(world.SystemOf<Seats>() is {} seats && seats.BlockOrder(world,slot,order))
+            {
+                __result=OrderCheck.Gone;
+                return false;
+            }
             if(!MachineWork(order.Row) || world.SystemOf<Seats>() is not {} s ||
                 !s.Mounted.ContainsKey(world.Characters.IdOf(slot))) return true;
             __result=OrderCheck.Gone;

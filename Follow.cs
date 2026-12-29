@@ -37,8 +37,8 @@ public sealed partial class Seats
     {
         static bool Prefix(World world,int i)
         {
-            if(world.SystemOf<Seats>() is not {} s || !s.Waiting(world.Characters.IdOf(i))) return true;
-            if((world.Characters.Next[i].Flags&7)!=0 || world.Characters.Cold(i).FollowDirect)
+            if(world.SystemOf<Seats>() is not {} s || !s.PauseFollowing(world,world.Characters.IdOf(i))) return true;
+            if(OnWay(world.Characters.Next[i].Flags) || world.Characters.Cold(i).FollowDirect)
                 Brake(world,world.Characters.IdOf(i));
             return false;
         }
@@ -49,7 +49,8 @@ public sealed partial class Seats
 
     static void Follow(World w,CharacterId who,CharacterId target,bool guard=false)
     {
-        if(who==target || !w.Characters.TryResolveNext(target,out _) || Member(w,who)==null) return;
+        if(who==target || !w.Characters.TryResolveNext(target,out var slot) || Member(w,who)==null ||
+            w.Characters.Cold(slot).Medical?.Dead==true) return;
         var type=guard?TaskType.Bodyguard:TaskType.StayCloseToTarget;
         PlayerOrders.Give(w,who.Slot,new OrderEntry(type,w.SystemOf<MovementSystem>()){Target=target},false,false);
     }
@@ -73,9 +74,10 @@ public sealed partial class Seats
     {
         bool resume=pausedFollow.Remove(key,out var saved);
         bool reverse=pausedFollow.Remove(riderKey,out var previous);
-        if(beast==null || beast.Medical?.Incapacitated==true || RestingMount(beast)) return;
+        if(beast==null || beast.Medical?.Dead==true || beast.Medical?.Incapacitated==true || RestingMount(beast)) return;
         if(FollowOf(beast)!=null) StopOrders(w,animal);
-        if(resume) Follow(w,animal,w.LastingIds.Find(new(saved.Target)),saved.Guard);
+        if(resume && !beast.IsImprisoned && !Locked(beast,false) && !(saved.Target==riderKey && (rider==null || Departed(rider))))
+            Follow(w,animal,w.LastingIds.Find(new(saved.Target)),saved.Guard);
         if(reverse && previous.Target==key && rider!=null && rider.OrderQueue.Count==0 &&
             rider.Medical?.Incapacitated!=true && !(resume && saved.Target==riderKey))
             Follow(w,id,animal,previous.Guard);
@@ -91,7 +93,7 @@ public sealed partial class Seats
         {
             if(__result is not {} target || !cold.IsPlayer || world.SystemOf<Seats>() is not {} s) return;
             var id=world.Characters.IdOf(slot);
-            if(s.Mounted.ContainsValue(id) || s.Mounted.TryGetValue(id,out var own) && own==target)
+            if(Locked(cold,false) || s.Mounted.ContainsValue(id) || s.Mounted.TryGetValue(id,out var own) && own==target)
                 __result=null;
         }
     }

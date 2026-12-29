@@ -13,7 +13,8 @@ using Meitou.Simulation.Player;
 namespace AshenRiders;
 
 internal readonly record struct MountedPose(Vector3 Pelvis,float Lift,float HalfWidth,bool Packed,float Size,
-    float Yaw=0,float Lean=0,bool Combat=false,LegFit Legs=default,Stirrups Irons=default,float Ground=0);
+    float Yaw=0,float Lean=0,bool Combat=false,LegFit Legs=default,Stirrups Irons=default,float Ground=0,
+    bool WatchAfterMove=false);
 
 public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICombatHitFilter
 {
@@ -94,9 +95,9 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
             var id=ids[i];
             if(!Mounted.TryGetValue(id,out var animal) || order.Target==id || order.Target==animal ||
                Member(w,id) is not {} rider || Member(w,animal) is not {} beast ||
-               !Available(rider) || !Available(beast) ||
+               Locked(beast,true) || !Available(rider) || !Available(beast) ||
                ((rider.Orders|beast.Orders)&(CharacterOrders.Block|CharacterOrders.Hold))!=0 ||
-               (rider.Fighter is {CanAttack:true} && CanReachHeight(w,id,order.Target)) ||
+               (rider.Fighter is {CanAttack:true,Unarmed:false} && CanReachHeight(w,id,order.Target)) ||
                CanShootInstead(w,id) || beast.Fighter is not {CanAttack:true} ||
                !CanReachHeight(w,animal,order.Target))continue;
             (targets??=new(ids))[i]=animal;
@@ -117,6 +118,16 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
             List<SimCommand> batch=null;
             for(int i=0;i<commands.Count;i++)
             {
+                if(commands[i] is StopCommand stop)
+                {
+                    foreach(var who in world.Ordered(stop,stop.Characters))
+                    {
+                        var archer=seats.riders.TryGetValue(who,out var passenger)?passenger:who;
+                        if(seats.poses.TryGetValue(archer,out var pose))
+                            seats.poses[archer]=pose with {WatchAfterMove=false};
+                    }
+                    continue;
+                }
                 if(commands[i] is AttackOrder attack)
                 {
                     var routed=seats.RouteAttack(world,attack);
@@ -141,7 +152,8 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
         }
     }
 
-    // On the road ask the game's chooser for a known enemy.
+    // Keep using the native threat list after arrival. A failed choice must never
+    // be replaced with a scan of all nearby actors, including undiscovered ones.
     static void WatchRoad(World w,CombatSystem combat,CharacterId id,CharacterId animal,
         CharacterCold rider,CombatSlot state,float lift)
     {
@@ -172,17 +184,31 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
 
     bool Allowed(World w,CharacterId animal,CharacterId target,bool ordered)
     {
-        if(!riders.TryGetValue(animal,out var id) || w.SystemOf<CombatSystem>() is not {} combat) return true;
-        var beast=Member(w,animal);
+        if(Fleeing(animal) || Ramming(animal) || JoinsWildFight(w,animal,target))return false;
+        if(Mounted.ContainsKey(animal) && Resolve(w,animal)?.Fighter?.Unarmed==true)
+            return CanShootInstead(w,animal);
+        // A thrown rider has already left Mounted, before RefreshLoads rebuilds riders.
+        if(!riders.TryGetValue(animal,out var id) || !Mounted.TryGetValue(id,out var current) ||
+           current!=animal || w.SystemOf<CombatSystem>() is not {} combat) return true;
+        var beast=Actor(w,animal);
         if(beast==null || (!ordered && beast.Orders.HasFlag(CharacterOrders.Passive))) return false;
         var state=combat.StateOf(id);
         var primary=Target(w,state);
         if(!state.Ranged && !primary.IsNone && primary!=target) return false;
-        if(!state.Ranged && !beast.Orders.HasFlag(CharacterOrders.Hold)) return true;
+        if(!state.Ranged && !beast.Orders.HasFlag(CharacterOrders.Hold) && !Locked(beast,true)) return true;
         if(!w.Characters.TryResolveNext(target,out int t)) return false;
         var own=combat.StateOf(animal);
         float reach=Reach(combat,in own,beast)+CombatSteering.Radius(w.Characters.Cold(t));
         return Vector3.DistanceSquared(Position(w,animal),Position(w,target))<=reach*reach;
+    }
+
+    // Crossbow users can still acquire targets, even without a backup weapon.
+    [HarmonyPatch(typeof(CombatSystem),"StartAttack")]
+    static class MountedWeapon
+    {
+        static bool Prefix(World __0,int __1,CharacterCold __3)=>
+            __3.Fighter?.Unarmed!=true || __0.SystemOf<Seats>() is not {} seats ||
+            !seats.Mounted.ContainsKey(__0.Characters.IdOf(__1));
     }
 
     public bool Allows(World world,in EngageAsk ask)
@@ -252,7 +278,8 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
         if(!t.TryResolveNext(hit.Attacker,out int a) || !t.TryResolveNext(hit.Victim,out int b)) return;
         if(world.SystemOf<CombatSystem>() is not {} combat) return;
         var state=combat.StateOf(hit.Attacker);
-        if(!Allowed(world,hit.Attacker,hit.Victim,state.Picked) ||
+        if((Mounted.ContainsKey(hit.Attacker) && t.Cold(a).Fighter?.Unarmed==true) ||
+           !Allowed(world,hit.Attacker,hit.Victim,state.Picked) ||
            !CanReachHeight(world,hit.Attacker,hit.Victim)) { hit.Cancelled=true; return; }
         if(!Mounted.ContainsKey(hit.Attacker) && !Mounted.ContainsKey(hit.Victim)) return;
         var delta=Position(world,hit.Attacker)-Position(world,hit.Victim);
@@ -265,9 +292,10 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
     {
         var t=w.Characters;
         var basePose=poses.GetValueOrDefault(id);
-        poses[id]=basePose with {Yaw=0,Lean=0,Combat=false};
+        poses[id]=basePose with {Yaw=0,Lean=0,Combat=false,WatchAfterMove=false};
+        if(Fleeing(id) || runs.ContainsKey(id))return;
         var task=(CharacterTask)t.Next[id.Slot].Task;
-        if(RouteWork(w,id,animal,rider,beast)) return;
+        if(rider.IsPlayer && RouteWork(w,id,animal,rider,beast)) return;
         if(w.SystemOf<CombatSystem>() is not {} combat) { EndApproach(w,animal); return; }
         var state=combat.StateOf(id);
         var target=Target(w,state);
@@ -277,8 +305,19 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
         float sinceShot=state.ShotTick>0?(w.Tick-state.ShotTick)*w.TickSeconds:float.MaxValue;
         bool returning=shooting && state.Loaded<=0 && sinceShot>=FollowThrough;
         ref var hot=ref t.Next[animal.Slot];
-        bool directed=Directed(beast);
-        if(directed && task==CharacterTask.Idle) WatchRoad(w,combat,id,animal,rider,state,basePose.Lift);
+        // A patrolling archer has a native path instead of a player move
+        // order. Keep the mount's course while the rider aims independently.
+        bool directed=Directed(beast) || (!rider.IsPlayer && shooting &&
+            OnWay(hot.Flags) && !combat.StateOf(animal).Approaching);
+        // A completed move no longer has a queue entry. Remember the archer's
+        // intent across that transition, but not a manual stop or another task.
+        bool watching=rider.IsPlayer && (directed || basePose.WatchAfterMove) && FireAtWill(rider) &&
+            task is CharacterTask.Idle or CharacterTask.Attack &&
+            (directed || (beast.OrderQueue.Count==0 && beast.FollowOrder.IsNone));
+        basePose=basePose with {WatchAfterMove=watching};
+        poses[id]=poses[id] with {WatchAfterMove=watching};
+        if(watching && task==CharacterTask.Idle && (directed || target.IsNone))
+            WatchRoad(w,combat,id,animal,rider,state,basePose.Lift);
         bool hold=beast.Orders.HasFlag(CharacterOrders.Hold);
         bool reacting=!shooting && state.ReactTech>=0 && state.ReactedSlot>=0 &&
             w.Tick>=state.ReactStart && w.Tick-state.ReactStart<state.ReactTicks;

@@ -48,8 +48,16 @@ internal static class Trade
         return false;
     }
 
-    sealed class Stock(PopulationData data) : ITickSystem, IStockFillFilter
+    sealed class Stock(PopulationData data) : ITickSystem, IStockFillFilter, ITradePriceFilter
     {
+        public long Price(World world, in TradeDeal deal, long price)
+        {
+            if (!deal.Sell || price <= 0 ||
+                !(Saddle.IsSaddle(deal.Record) || BridleItem.IsControl(deal.Record))) return price;
+            // Scale the local 70% gear offer to 15%, retaining vendor modifiers.
+            return System.Math.Max(1L, price * 3 / 14);
+        }
+
         public void Filter(World world, in StockFill fill, List<ItemInstance> units)
         {
             if (fill.Home || (uint)fill.Town >= (uint)data.Sites.Count ||

@@ -16,10 +16,10 @@ public sealed partial class Entry
         if(context.IsPortrait || context.Character is not {} id || !Current.Bridles.TryGetValue(id,out var link)) return;
         if(context.IsRagdoll)
         {
-            if(!link.Rig.Mechanical) BridleVisual.Stow(link);
+            if(!link.Rig.Mechanical) BridleVisual.Stow(link,context.Rig,palette,context.World);
             return;
         }
-        BridleVisual.Animate(link,context.Rig,palette);
+        BridleVisual.Animate(link,context.Rig,palette,context.World);
     }
 
     public void AdjustPose(in PoseModifierContext context,PosedSkeleton pose)

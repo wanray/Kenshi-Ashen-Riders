@@ -10,6 +10,24 @@ using static AshenRiders.Text;
 
 namespace AshenRiders;
 
+internal static class PatrolOptions
+{
+    static readonly Dictionary<string,string> factions=new(StringComparer.Ordinal)
+    {
+        ["1083-gamedata.base"]="PatrolHolyNation",
+        ["defaultEmpireFactionSID"]="PatrolUnitedCities",
+        ["14508-gamedata.base"]="PatrolBountyHunters",
+        ["1233-gamedata.base"]="PatrolTechHunters"
+    };
+    internal static IEnumerable<string> Keys=>factions.Values;
+
+    // At 0% guaranteed riders still receive mounts unless a switch is off.
+    internal static bool Enabled(string factionSid)=>
+        factionSid!=null && factions.TryGetValue(factionSid,out var key) &&
+        Settings.Current.Get("Patrols")!=0 && Settings.Current.Get(key)!=0;
+    internal static int Percent=>(int)Settings.Current.Get("PatrolPercent");
+}
+
 // Meitou reflects properties once at registration. Generate those properties
 // from loaded records so that native presets and numeric input remain available.
 public class Settings
@@ -82,13 +100,18 @@ public class Settings
         var src=new Settings();
         var v=src.values;
         string main=T("Options");
-        foreach(var key in new[]{"Legs","Hotkeys","Herbivores","Carnivores","SaddleBonus","BarePenalty"})
+        foreach(var key in new[]{"Legs","Hotkeys","Herbivores","Carnivores","SaddleBonus","BarePenalty","RequireMounted","RequireLoose","AutoRam","LimitEntry","Runaway"})
             v[key]=new(key,T(key),main,1,0,1,0){ Hint=T(key+"Hint") };
         v["Straddle"]=new("Straddle",T("Straddle"),main,1,0,1,0);
         v["Falls"]=new("Falls",T("Falls"),main,1,0,1,0){ Hint=T("HitHint") };
         v["HitLimit"]=new("HitLimit",T("HitLimit"),main,80,10,200,1);
         v["Power"]=new("Power",T("Power"),main,1,0,1,0);
         v["PowerRate"]=new("PowerRate",T("PowerRate"),main,100,0,200,10){ Hint=T("RateHint") };
+        string patrols=T("PatrolOptions");
+        v["Patrols"]=new("Patrols",T("Patrols"),patrols,1,0,1,0){ Hint=T("PatrolsHint") };
+        foreach(string key in PatrolOptions.Keys)
+            v[key]=new(key,T(key),patrols,1,0,1,0){ Hint=T("PatrolFactionHint") };
+        v["PatrolPercent"]=new("PatrolPercent",T("PatrolPercent"),patrols,100,0,200,1){ Hint=T("PatrolPercentHint") };
         foreach(var (skill,low,high) in new[]{("Dex",10,30),("Ath",1,10)})
         {
             string group=T("Training");

@@ -24,6 +24,7 @@ internal sealed record TackRig(GameRecord Item,GameRecord Material,string[][] Pi
     internal int Segments=>Mechanical?0:Lines.Sum(l=>l.Length+(Bull?0:1))+(Bend==null?2:6);
     internal readonly ConditionalWeakTable<CharacterAppearance,CharacterAppearance> Looks=new();
     internal readonly ConditionalWeakTable<CharacterAppearance,CharacterAppearance> Halters=new();
+    internal readonly ConditionalWeakTable<CharacterAppearance,CharacterAppearance> TiedLooks=new(),TiedHalters=new();
 }
 
 internal sealed class ReinPose(TackRig rig,float scale,bool saddled=false)
@@ -32,6 +33,7 @@ internal sealed class ReinPose(TackRig rig,float scale,bool saddled=false)
     internal readonly TackRig Rig=rig;
     internal readonly float Scale=Math.Max(.1f,scale);
     internal DrawAnchor? Anchor;
+    internal Vector3? Rail;
     internal float Ground;
     internal sealed record Ends(Vector3 Left,Vector3 Right);
     internal volatile Ends Hands;
@@ -50,7 +52,7 @@ internal sealed class ReinPose(TackRig rig,float scale,bool saddled=false)
 internal static class BridleVisual
 {
     const string Prefix="ar_rein_";
-    const int Capacity=16;
+    const int ReinSlots=16,Capacity=ReinSlots+TameRope.Segments;
     static readonly Dictionary<string,TackRig> Rigs=new(),Seated=new();
     internal static TackRig For(string race,bool seat)=>seat && Seated.TryGetValue(race,out var mounted)?mounted:Rigs[race];
     static readonly Func<CharacterAppearance,CharacterAppearance> Clone=
@@ -82,7 +84,7 @@ internal static class BridleVisual
                 j.TryGetProperty("weights",out var weights)?weights.Deserialize<Dictionary<string,float>[][]>():null,
                 j.TryGetProperty("bend",out var bend)?bend.EnumerateArray().Select(Point).ToArray():null,
                 j.TryGetProperty("lever",out var lever)?lever.EnumerateArray().Select(Point).ToArray():null,k==9);
-            if(model.Segments>Capacity)throw new InvalidDataException(entry.Name);
+            if(model.Segments>ReinSlots)throw new InvalidDataException(entry.Name);
             (entry.Name.EndsWith("#seat")?Seated:Rigs).Add(j.GetProperty("race").GetString(),model);
         }
         Type Renderer(string name)=>typeof(ModContext).Assembly.GetType("Meitou.Game.Rendering.Characters."+name,true);
@@ -94,13 +96,15 @@ internal static class BridleVisual
         c.Harmony.Patch(AccessTools.Method(Renderer("CharacterRenderer"),"Repose"),prefix:Hook(nameof(Begin)),postfix:Hook(nameof(Finish)));
     }
 
-    internal static CharacterAppearance Dress(CharacterAppearance source,string race,bool seat,bool down=false)
+    internal static CharacterAppearance Dress(CharacterAppearance source,string race,bool seat,bool down=false,bool tied=false)
     {
         var model=For(race,seat);
         // A ragdoll does not run the live rein solver. Keep the fitted
         // headstall, never freeze the free straps in their standing pose.
         bool stow=down && !model.Mechanical;
-        return (stow?model.Halters:model.Looks).GetValue(source,look=>{
+        tied &= !model.Mechanical;
+        var cache=tied?(stow?model.TiedHalters:model.TiedLooks):(stow?model.Halters:model.Looks);
+        return cache.GetValue(source,look=>{
             var copy=Clone(look);
             var item=model.Item;
             string file=item.GetPath("mesh");
@@ -123,6 +127,9 @@ internal static class BridleVisual
                 Fit(new(model,1),Matrix4x4.Identity,Matrix4x4.Identity,null,parked,null,default);
                 for(int i=0;i<parked.Length;i++)copy.Parts.Add(Part("ar_rein.mesh",Prefix+i,model.Guide,parked[i]));
             }
+            if(tied)
+                for(int i=0;i<TameRope.Segments;i++)
+                    copy.Parts.Add(Part("ar_rein.mesh",Prefix+(ReinSlots+i),model.Guide,Matrix4x4.CreateScale(0)));
             Sources.Add(copy,look);
             return copy;
         });
@@ -149,14 +156,16 @@ internal static class BridleVisual
     }
 
     // Cover the transition frame before the downed appearance is rebuilt.
-    internal static void Stow(ReinPose link)
+    internal static void Stow(ReinPose link,SkeletonRig rig,Span<Matrix4x4> skin,Matrix4x4 world)
     {
         frame??=new Matrix4x4[Capacity];
-        Array.Fill(frame,Matrix4x4.CreateScale(0f),0,link.Rig.Segments);
+        Array.Fill(frame,Matrix4x4.CreateScale(0f));
+        if(link.Rail!=null && rig!=null)
+            TameRope.Draw(link,rig,skin,world,frame.AsSpan(ReinSlots));
         ready=true;
     }
 
-    internal static void Animate(ReinPose link,SkeletonRig rig,Span<Matrix4x4> skin)
+    internal static void Animate(ReinPose link,SkeletonRig rig,Span<Matrix4x4> skin,Matrix4x4 world)
     {
         if(rig?.Handle(link.Rig.Pieces[0][1]) is not int h || rig.Handle(link.Rig.Guide) is not int g ||
            h>=skin.Length || g>=skin.Length)return;
@@ -193,8 +202,28 @@ internal static class BridleVisual
             frame[0]=skin[h]*Matrix4x4.CreateTranslation(-pivot)*along*turn*Matrix4x4.CreateTranslation(pivot);
             frame[1]=skin[h]*Matrix4x4.CreateTranslation(-tip)*turn*Matrix4x4.CreateTranslation(target);
         }
-        else Fit(link,skin[h],skin[g],anchor,frame,rig,skin);
+        else
+        {
+            Fit(link,skin[h],skin[g],anchor,frame,rig,skin);
+            TameRope.Draw(link,rig,skin,world,frame.AsSpan(ReinSlots));
+        }
         ready=true;
+    }
+
+    internal static Vector3 Eyelet(TackRig model,int side,SkeletonRig rig,ReadOnlySpan<Matrix4x4> skin,
+        Matrix4x4 fallback,int node=0)
+    {
+        var p=model.Lines[side][node];
+        var point=Vector3.Zero;
+        float sum=0;
+        if(rig!=null && model.Weights is {} weights)
+            foreach(var (bone,weight) in weights[side][node])
+                if(rig.Handle(bone) is int h && (uint)h<(uint)skin.Length)
+                {
+                    point+=Vector3.Transform(p,skin[h])*weight;
+                    sum+=weight;
+                }
+        return sum>0?point/sum:Vector3.Transform(p,fallback);
     }
 
     [ThreadStatic] static List<Vector3> curve;
@@ -211,19 +240,8 @@ internal static class BridleVisual
             int sign=side==0?1:-1;
             var path=curve??=new List<Vector3>(8);
             path.Clear();
-            foreach(var p in lines[side])
-            {
-                var point=Vector3.Zero;
-                float sum=0;
-                if(rig!=null && link.Rig.Weights is {} weights)
-                    foreach(var (bone,weight) in weights[side][path.Count])
-                        if(rig.Handle(bone) is int h && (uint)h<(uint)skin.Length)
-                        {
-                            point+=Vector3.Transform(p,skin[h])*weight;
-                            sum+=weight;
-                        }
-                path.Add(sum>0?point/sum:Vector3.Transform(p,path.Count==0?head:spine));
-            }
+            for(int j=0;j<lines[side].Length;j++)
+                path.Add(Eyelet(link.Rig,side,rig,skin,j==0?head:spine,j));
             // Rest the loop over the crest when the rider lets go or dismounts.
             var end=hands!=null && anchor is {} carrier
                 ? Vector3.Transform((side==0?hands.Left:hands.Right)*width,carrier)
@@ -324,7 +342,7 @@ internal static class BridleVisual
         }
     }
 
-    static Matrix4x4 Strip(Vector3 a,Vector3 b,ref Vector3 across,float width)
+    internal static Matrix4x4 Strip(Vector3 a,Vector3 b,ref Vector3 across,float width)
     {
         var z=b-a;
         if(z.LengthSquared()<1e-6f)z=.001f*Vector3.UnitZ;

@@ -3,6 +3,7 @@ using HarmonyLib;
 using Meitou.Simulation;
 using Meitou.Simulation.Carrying;
 using Meitou.Simulation.Combat;
+using Meitou.Simulation.Locks;
 using Meitou.Simulation.Dialogue;
 
 namespace AshenRiders;
@@ -30,6 +31,12 @@ static class Reach
     static bool Mounted(World w,int actor)=>
         w.SystemOf<Seats>() is {} seats && seats.Mounted.ContainsKey(w.Characters.IdOf(actor));
 
+    internal static bool Closed(World w,int actor,int target) =>
+        w.SystemOf<Seats>() is {} seats &&
+        seats.Mounted.TryGetValue(w.Characters.IdOf(actor),out var beast) &&
+        (w.SystemOf<LockSystem>()?.CanEnter(w,beast.Slot,w.Characters.Next[target].Position)==false ||
+         Seats.WaitOutside(w,beast,w.Characters.Next[target].Position));
+
     internal static float Radius(World w,int target,bool ride,bool talk)
     {
         string key=talk?(ride?"RideTalk":"FootTalk"):(ride?"RideLoot":"FootLoot");
@@ -43,7 +50,7 @@ static class Reach
         static void Postfix(World world,int looter,int target,bool stopped,ref float __result)
         {
             if(!Applies(world,looter,target)) return;
-            __result=Radius(world,target,Mounted(world,looter),false);
+            __result=Closed(world,looter,target)?0:Radius(world,target,Mounted(world,looter),false);
         }
     }
 
@@ -63,7 +70,8 @@ static class Reach
             var b=t.Next[target];
             float radius=Radius(world,target,Mounted(world,talker),true);
             var delta=a.Position-b.Position;
-            __result=Math.Abs(delta.Y)<35 && delta.X*delta.X+delta.Z*delta.Z<radius*radius;
+            __result=Math.Abs(delta.Y)<35 && delta.X*delta.X+delta.Z*delta.Z<radius*radius &&
+                !Closed(world,talker,target);
         }
     }
 }

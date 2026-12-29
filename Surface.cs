@@ -15,6 +15,7 @@ internal sealed class Surface
     const int N=192;
     readonly float[] heights=new float[N*N];
     readonly float x0,z0,step;
+    internal Vector2 Dimensions { get; }
     internal float Floor { get; }
 
     internal Surface(Vector3[] corners)
@@ -22,6 +23,7 @@ internal sealed class Surface
         if(corners.Length<3 || corners.Length%3!=0) throw new InvalidDataException("Empty mesh");
         Vector3 min=corners[0],max=min;
         foreach(var v in corners){min=Vector3.Min(min,v);max=Vector3.Max(max,v);}
+        Dimensions=new(max.X-min.X,max.Y-min.Y);
         step=Math.Max(max.X-min.X,max.Z-min.Z)/(N-1);
         if(!float.IsFinite(step) || step<=0) throw new InvalidDataException("Invalid dimensions");
         x0=min.X; z0=min.Z;

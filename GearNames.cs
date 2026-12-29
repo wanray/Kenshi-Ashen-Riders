@@ -30,11 +30,37 @@ internal static class GearNames
                 .Where(n=>!string.IsNullOrWhiteSpace(n)).Distinct();
             ((Dictionary<string,string>)strings.GetValue(item))["description"]=string.Join(", ",races);
         }
+        Set(2,"TravelBull","TravelDescription");
+        Set(4,"CombatBull","CombatDescription");
         Set(7,"LargeTravel","LargeTravelDescription");
         Set(8,"LargeCombat","LargeCombatDescription");
         Set(100,"SaddleryWorkbench");
-        if(c.Data.Find("100-AshenRiders.mod") is {} workshop)
-            ((Dictionary<string,string>)strings.GetValue(workshop))["Description"]=T("SaddleryWorkbenchDescription");
+        Set(113,"RobotControls","RobotControlsDescription");
+        Set(114,"RobotWorkbench");
+        Set(115,"RobotFunction");
+        Set(116,"RobotMesh");
+        Set(120,"RailName");
+        if(c.Data.Find("120-AshenRiders.mod") is {} rail)
+        {
+            var fields=(Dictionary<string,string>)strings.GetValue(rail);
+            fields["Description"]=T("RailDescription");
+            const string tab="building category";
+            if(c.Data.Find("16845-nodes_otto1.mod") is {} bed &&
+               ((Dictionary<string,string>)strings.GetValue(bed)).TryGetValue(tab,out var camping) &&
+               !string.IsNullOrWhiteSpace(camping)) fields[tab]=camping;
+        }
+        foreach(int id in new[]{100,114})
+        if(c.Data.Find($"{id}-AshenRiders.mod") is {} workshop)
+        {
+            var fields=(Dictionary<string,string>)strings.GetValue(workshop);
+            fields["Description"]=T(id==100?"SaddleryWorkbenchDescription":"RobotWorkbenchDescription");
+            // Build tabs group by the exact localized category of the vanilla bench.
+            const string field="building category";
+            if(c.Data.Find("2927-gamedata.base") is {} vanilla &&
+               ((Dictionary<string,string>)strings.GetValue(vanilla)).TryGetValue(field,out var category) &&
+               !string.IsNullOrWhiteSpace(category))
+                fields[field]=category;
+        }
         Set(101,"SaddleryResearch","SaddleryResearchDescription");
         Set(102,"ReinforcedTack","ReinforcedTackDescription");
         Set(103,"SaddleryFunction");

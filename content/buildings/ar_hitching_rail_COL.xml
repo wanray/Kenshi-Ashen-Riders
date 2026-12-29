@@ -1,0 +1,28 @@
+<NXUSTREAM2>
+  <NxuPhysicsCollection id="ar_hitching_rail" sdkVersion="285" nxuVersion="103">
+    <NxSceneDesc id="Scene_0">
+      <NxActorDesc id="Actor_0" name="ar_hitching_rail" hasBody="false">
+        <globalPose>1 0 0  0 1 0  0 0 1  0 0 0</globalPose>
+        <group>0</group>
+        <NxBoxShapeDesc dimensions="1.11 1.11 5.245">
+          <NxShapeDesc name="left">
+            <localPose>1 0 0  0 1 0  0 0 1  -0.0 -8.4 5.245</localPose>
+            <group>0</group>
+          </NxShapeDesc>
+        </NxBoxShapeDesc>
+        <NxBoxShapeDesc dimensions="1.11 1.11 5.245">
+          <NxShapeDesc name="right">
+            <localPose>1 0 0  0 1 0  0 0 1  -0.0 8.4 5.245</localPose>
+            <group>0</group>
+          </NxShapeDesc>
+        </NxBoxShapeDesc>
+        <NxBoxShapeDesc dimensions="1.11 12 1.11">
+          <NxShapeDesc name="bar">
+            <localPose>1 0 0  0 1 0  0 0 1  0 0 11.6</localPose>
+            <group>0</group>
+          </NxShapeDesc>
+        </NxBoxShapeDesc>
+      </NxActorDesc>
+    </NxSceneDesc>
+  </NxuPhysicsCollection>
+</NXUSTREAM2>

@@ -3,6 +3,10 @@ using HarmonyLib;
 using Meitou.Data;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Modding;
+using Meitou.Simulation;
+using Meitou.Simulation.Production;
+using Meitou.Simulation.Construction;
+using Meitou.Data.Gameplay.Bodies;
 
 namespace AshenRiders;
 
@@ -18,6 +22,63 @@ internal static class Saddlery
         c.Harmony.Patch(original,postfix:new HarmonyMethod(postfix));
         c.Harmony.Patch(AccessTools.Method(typeof(CraftBench),"Recipe"),
             postfix:new HarmonyMethod(typeof(Saddlery),nameof(Duration)));
+    }
+
+    // Available normally looks ahead one tier to allow queueing a parent.
+    // These two unlocks explicitly require completed technologies.
+    [HarmonyPatch(typeof(ProductionSystem),"Available",new[]{typeof(ResearchState),typeof(ResearchData)})]
+    static class Prerequisites
+    {
+        static void Postfix(ResearchState __0,ResearchData __1,ref bool __result)
+        {
+            if(!__result)return;
+            if(__1.Id=="102-AshenRiders.mod")
+                __result=__0.IsDone("104-AshenRiders.mod") && __0.IsDone("110-AshenRiders.mod");
+            else if(__1.Id=="113-AshenRiders.mod")
+                __result=__0.IsDone("43921-rebirth.mod");
+        }
+    }
+
+    const string Station="114-AshenRiders.mod";
+    const string SkillReason="AR.Robotics30";
+    // Admission uses the trained level. Health and other modifiers still
+    // enter the native effective skill, production speed and experience.
+    static bool Underqualified(Machine machine,CharacterCold worker)=>
+        machine?.Data.Id==Station && worker!=null &&
+        !(worker.Stats?[StatsEnumerated.Robotics]>=30);
+
+    [HarmonyPatch(typeof(ProductionSystem),"NoWork")]
+    static class CheckWorker
+    {
+        static bool Prefix(Machine __2,CharacterCold __3,ref JobStuck? __result)
+        {
+            if(!Underqualified(__2,__3))return true;
+            __result=new JobStuck(JobStuckKind.InUse,SkillReason);
+            return false;
+        }
+    }
+
+    [HarmonyPatch(typeof(JobStuck),"Text",MethodType.Getter)]
+    static class Reason
+    {
+        static bool Prefix(JobStuck __instance,ref string __result)
+        {
+            if(__instance.Item!=SkillReason)return true;
+            __result=Text.T("RoboticsRequired");
+            return false;
+        }
+    }
+
+    // Also cover direct operation, fast crafting and a changed worker.
+    [HarmonyPatch(typeof(ProductionSystem),"WorkStep")]
+    static class CheckProgress
+    {
+        static bool Prefix(CharacterCold __2,Machine __3,ref bool __result)
+        {
+            if(!Underqualified(__3,__2))return true;
+            __result=false;
+            return false;
+        }
     }
 
     // Meitou 0.53 returns a fixed four hours for CraftKind.Backpack.

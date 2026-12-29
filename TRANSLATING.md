@@ -8,3 +8,9 @@
 The game language `pt_BR` loads English first, then `pt.json`, then `pt-BR.json`. An absent file or missing string uses the previous language in that chain. A malformed JSON file is skipped. Keep `en.json` installed. No compiler is required.
 
 Animal and item names come from the game and their respective mods. Never change record IDs, the assembly name, or `meitou.json` for a translation.
+
+The `Patrol` keys cover mounted NPCs. Use the in-game faction names for the four switches. Keep the distinction between 0% (guaranteed mounts still appear) and turning a switch off (no new mounts). `PatrolFactionHint` is shared by all four factions.
+
+`RunawayWarning` appears once when a frightened animal bolts. In `RunawayWait`, `{0}` is the number of in-game minutes until the rider can jump off.
+
+The six new game scenarios use `Start200` through `Start205`. Keep the `AR — ` prefix on each title. Translate the matching `Description`, `Style` and `Difficulty` fields and check them in the New Game menu.

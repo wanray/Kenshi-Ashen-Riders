@@ -39,6 +39,18 @@ internal sealed class Load
 
     // One instance per animal's stats. Refresh in the serial phase before parallel reads.
     static readonly ConditionalWeakTable<CharacterStats,Load> Loads=new();
+    // NPCs have no entry in Loads. Ignore even the engine's own pack weight
+    // only while this particular animal carries an NPC rider.
+    static readonly ConditionalWeakTable<CharacterCold,object> Unburdened=new();
+    internal static void SetUnburdened(CharacterCold beast,bool ignore)
+    {
+        if(ignore) Unburdened.GetOrCreateValue(beast);
+        else Unburdened.Remove(beast);
+    }
+
+    static bool IgnoreWeight(CharacterCold beast)=>
+        beast is {IsPlayer:false,Animal:not null} && Unburdened.TryGetValue(beast,out _);
+
     internal static bool Find(CharacterCold c,out Load load)
     {
         load=null;
@@ -125,7 +137,9 @@ internal sealed class Load
     {
         static void Postfix(CharacterCold cold,bool carrying,ref float __result)
         {
-            if(!carrying && Find(cold,out var load)) __result=load.Factor;
+            if(carrying)return;
+            if(IgnoreWeight(cold)) __result=1;
+            else if(Find(cold,out var load)) __result=load.Factor;
         }
     }
 
@@ -144,7 +158,7 @@ internal sealed class Load
     {
         static void Prefix(CharacterCold cold,ref float encumbrance,out Load __state)
         {
-            if(Find(cold,out __state) && cold.Carrying.IsNone) encumbrance=1;
+            if((Find(cold,out __state) || IgnoreWeight(cold)) && cold.Carrying.IsNone) encumbrance=1;
             else __state=null;
         }
         static void Postfix(Load __state,ref float __result)

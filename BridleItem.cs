@@ -17,6 +17,7 @@ internal static class BridleItem
     // ID 34 was retired. Preserve the joystick IDs in existing saves.
     internal static readonly int[] ControlIds=Enumerable.Range(19,19).Where(n=>n!=34).ToArray();
     static readonly HashSet<string> Controls=ControlIds.Select(n=>$"{n}-AshenRiders.mod").ToHashSet();
+    internal static bool IsControl(string record)=>Controls.Contains(record);
     static readonly Dictionary<string,string> ByRace=new();
     internal static int Slot {get; private set;}=-1;
 
@@ -45,6 +46,8 @@ internal static class BridleItem
 
     internal static bool Supported(CharacterSnapshot c)=>c?.Animal==true &&
         c.Appearance?.Race?.StringId is {} race && ByRace.ContainsKey(race);
+
+    internal static bool SupportedAnimal(CharacterCold c)=>c?.Animal!=null && c.Race!=null && ByRace.ContainsKey(c.Race.StringId);
 
     internal static bool Equipped(CharacterCold c)
     {

@@ -2,3 +2,4 @@
 *.mesh binary
 *.png binary
 *.mod binary
+*.xml -text

@@ -52,6 +52,8 @@ public sealed partial class Seats
 
     public void Ready(World w,bool fromSave)
     {
+        RestoreTethers(w);
+        SaddleAge.Restore(w);
         if(!initialized)
         {
             foreach(var team in w.Squads.All.Where(s=>s.Faction==w.Player.Faction))
@@ -66,31 +68,52 @@ public sealed partial class Seats
             legacyRiders.Clear();
             initialized=true;
         }
-        foreach(var (r,a) in Pairs.ToArray())
-            if(Member(w,w.LastingIds.Find(new(a)))?.Race?.StringId==BehemothHand)
-                Pairs.Remove(r);
+        CheckAssignments(w);
+        RiderStartReady(w,fromSave);
+        RestoreSeats(w,false);
+        RestorePatrols(w);
+        Publish(w);
+    }
+
+    void RestoreSeats(World w,bool deferred)
+    {
         foreach(var (r,a) in Active.ToArray())
         {
             var id=w.LastingIds.Find(new(r));
             var animal=w.LastingIds.Find(new(a));
+            if(deferred && !restoring.Contains(a))continue;
+            if(restoring.Contains(a))
+            {
+                if(!RestoreRail(w,a))continue;
+                restoring.Remove(a);
+            }
             var rider=Member(w,id);
-            var beast=Member(w,animal);
-            if(!Available(rider) || !Available(beast) || rider.Animal!=null || !Rideable(beast))
+            bool escaping=runSave.TryGetValue(r,out var ride);
+            var beast=escaping?Resolve(w,animal):RidingAnimal(w,animal);
+            if(!Available(rider) || !Available(beast) || rider.Animal!=null || !Rideable(beast) || (escaping && beast.IsPlayer))
             {
                 Active.Remove(r);
-                RestoreJobs(a,beast);
-                pausedFollow.Remove(a);
-                pausedFollow.Remove(r);
-                Release(rider);
+                runSave.Remove(r);
+                heights.Remove(r);
+                if(beast is {IsPlayer:false}) TetherDown(w,animal);
+                else
+                {
+                    RestoreJobs(a,beast);
+                    ResumeFollow(w,animal,beast,a,id,rider,r);
+                }
+                Release(Resolve(w,id));
                 continue;
             }
             Mounted[id]=animal;
+            if(escaping)AttachRun(w,id,animal,ride);
             if(!LegsReady(rider) || !LegsReady(beast)) { Down(w,id); continue; }
-            PauseJobs(w,animal,beast);
-            CopyOrders(w,animal,rider,beast);
+            if(beast.IsPlayer)
+            {
+                PauseJobs(w,animal,beast);
+                CopyOrders(w,animal,rider,beast);
+            }
             Seat(w,id,animal,rider,beast);
         }
-        Publish(w);
     }
 
     static SortedDictionary<ulong,ulong> ReadTable(BinaryReader input)
@@ -111,7 +134,8 @@ public sealed partial class Seats
     public void Write(Stream stream)
     {
         using var output=new BinaryWriter(stream,Encoding.UTF8,true);
-        output.Write(pausedJobs.Count>0?5:charged.Count>0?4:pausedFollow.Count==0?2:3);
+        int version=runSave.Count>0?9:railState.Count>0?8:heights.Count>0?7:loose.Count>0?6:pausedJobs.Count>0?5:charged.Count>0?4:pausedFollow.Count==0?2:3;
+        output.Write(version);
         output.Write(initialized);
         foreach(var table in new[]{Pairs,Active})
         {
@@ -125,7 +149,7 @@ public sealed partial class Seats
             output.Write(p.Athletics);
             output.Write(p.Dexterity);
         }
-        if(pausedFollow.Count==0 && charged.Count==0 && pausedJobs.Count==0) return;
+        if(version<3)return;
         output.Write(pausedFollow.Count);
         foreach(var (animal,order) in pausedFollow)
         {
@@ -133,17 +157,24 @@ public sealed partial class Seats
             output.Write(order.Target);
             output.Write(order.Guard);
         }
-        if(charged.Count>0 || pausedJobs.Count>0) WriteCharges(output);
-        if(pausedJobs.Count==0)return;
+        if(version>=4)WriteCharges(output);
+        if(version<5)return;
         output.Write(pausedJobs.Count);
         foreach(var (key,flags) in pausedJobs) { output.Write(key); output.Write((int)flags); }
+        if(version>=6)WriteLoose(output);
+        if(version<7)return;
+        // Patrol heights are restored with the NPC from its own character tag.
+        output.Write(heights.Keys.Count(Active.ContainsKey));
+        foreach(var (key,height) in heights)if(Active.ContainsKey(key)){output.Write(key);output.Write(height);}
+        if(version>=8)WriteTethers(output);
+        if(version>=9)WriteRuns(output);
     }
 
     public void Read(Stream stream)
     {
         using var input=new BinaryReader(stream,Encoding.UTF8,true);
         int version=input.ReadInt32();
-        if(version is <1 or >5) throw new InvalidDataException("AR version");
+        if(version is <1 or >9) throw new InvalidDataException("AR version");
         bool ready=input.ReadBoolean();
         var pairs=ReadTable(input);
         var active=ReadTable(input);
@@ -181,8 +212,26 @@ public sealed partial class Seats
                !pausedJobs.TryAdd(key,(Meitou.Simulation.Player.CharacterOrders)flags))
                 throw new InvalidDataException("AR job switches");
         }
+        ReadLoose(input,version);
+        runs.Clear();
+        npcRamTargets.Clear();
+        patrols.Clear();
+        patrolAnimals.Clear();
+        heights.Clear();
+        int seated=version>=7?input.ReadInt32():0;
+        if(seated<0 || seated>active.Count)throw new InvalidDataException("AR height count");
+        for(int i=0;i<seated;i++)
+        {
+            ulong key=input.ReadUInt64();
+            float height=input.ReadSingle();
+            if(!active.ContainsKey(key) || !float.IsFinite(height) || height<0 || !heights.TryAdd(key,height))
+                throw new InvalidDataException("AR height");
+        }
+        ReadTethers(input,version);
         Pairs=pairs;
         Active=active;
+        ReadRuns(input,version);
+        wildFights.Clear();
         initialized=ready;
         automaticAid.Clear();
         Pending.Clear();
@@ -194,6 +243,15 @@ public sealed partial class Seats
     public void Hash(ref StateHasher h)
     {
         h.Add(initialized?1:0);
+        HashTethers(ref h);
+        HashRuns(ref h);
+        h.Add(loose.Count);
+        foreach(var (key,b) in loose)
+        {
+            h.Add(key);h.Add((int)b.Orders);h.Add(b.Leader);h.Add(b.Follow);h.Add(b.Guard?1:0);
+            h.Add(b.Hold.HasValue?1:0);
+            if(b.Hold is {} p){h.Add(p.X);h.Add(p.Y);h.Add(p.Z);}
+        }
         h.Add(pausedJobs.Count);
         foreach(var (key,flags) in pausedJobs) { h.Add(key); h.Add((int)flags); }
         h.Add(charged.Count);
@@ -227,6 +285,17 @@ public sealed partial class Seats
         {
             h.Add(table.Count);
             foreach(var (r,a) in table) { h.Add(r); h.Add(a); }
+        }
+        h.Add(heights.Count);
+        foreach(var (key,height) in heights){h.Add(key);h.Add(height);}
+        foreach(var id in Mounted.Keys.OrderBy(i=>i.Slot))
+            h.Add(poses.GetValueOrDefault(id).WatchAfterMove?1:0);
+        h.Add(runs.Count);
+        foreach(var (id,run) in runs.OrderBy(p=>p.Key.Slot))
+        {
+            h.Add(id.Slot);h.Add(id.Generation);h.Add(run.Bull.Slot);h.Add(run.Bull.Generation);
+            h.Add(run.Target.Slot);h.Add(run.Target.Generation);
+            h.Add(run.From.X);h.Add(run.From.Y);h.Add(run.From.Z);h.Add(run.Started?1:0);
         }
         h.Add(Pending.Count);
         foreach(var (id,request) in Pending.OrderBy(p=>p.Key.Slot))

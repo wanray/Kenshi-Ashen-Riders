@@ -20,7 +20,7 @@ internal static class Saddle
     internal static bool IsSaddle(string record)=>record is Travel or LargeTravel or Combat or LargeCombat;
     const string Key="AshenRiders.Riding";
     internal static bool Worn(CharacterCold beast)=>beast?.Inventory?.Backpack is {} pack &&
-        IsSaddle(pack.Record) && beast.Race is {} race && pack.WearableBy(race.StringId,true);
+        IsSaddle(pack.Record) && !SaddleAge.Blocked(beast,pack.Record) && beast.Race is {} race && pack.WearableBy(race.StringId,true);
     internal static float Threshold(CharacterCold beast)=>
         Worn(beast) && Settings.Current.Get("SaddleBonus")!=0 ?
             (IsCombat(beast.Inventory.Backpack.Record)?1.10f:1.05f) : 1;
@@ -28,9 +28,15 @@ internal static class Saddle
     // Keyed terms replace the previous value. Never change the learned level.
     internal static void Apply(World w,CharacterId rider,CharacterCold beast)
     {
+        bool npc=!w.Characters.Cold(rider.Slot).IsPlayer;
+        if(npc) Load.SetUnburdened(beast,true);
         bool bonus=Worn(beast);
         var set=w.Modifiers.ForCharacter(rider);
-        if(Settings.Current.Get(bonus?"SaddleBonus":"BarePenalty")==0)
+        // Riding posture is independent of the optional saddle and bareback stat changes.
+        var dodge=ModifierTarget.Of(StatsEnumerated.Dodge);
+        set.Set(Key+".Min",dodge,ModifierOp.Floor,0,0);
+        set.Set(Key+".Max",dodge,ModifierOp.Cap,0,0);
+        if((npc && !bonus) || Settings.Current.Get(bonus?"SaddleBonus":"BarePenalty")==0)
         {
             set.RemoveAll(Key);
             return;
@@ -48,8 +54,17 @@ internal static class Saddle
     internal static void Remove(World w,CharacterId id,CharacterCold beast)
     {
         if(w.Characters.TryResolveNext(id,out var slot) && w.Characters.Cold(slot)?.Stats!=null)
-            w.Modifiers.ForCharacter(id).RemoveAll(Key);
-        if(beast!=null) Fittings.Remove(beast);
+        {
+            var set=w.Modifiers.ForCharacter(id);
+            set.RemoveAll(Key);
+            set.RemoveAll(Key+".Min");
+            set.RemoveAll(Key+".Max");
+        }
+        if(beast!=null)
+        {
+            Load.SetUnburdened(beast,false);
+            Fittings.Remove(beast);
+        }
     }
 
     // Only the rendered copy changes. An appearance can be shared by several
@@ -144,7 +159,7 @@ internal static class Saddle
                 __result=fit.Drawn;
             if(BridleItem.Equipped(__instance))
                 __result=BridleVisual.Dress(__result,__instance.Race.StringId,Worn(__instance),
-                    __instance.Medical is {Incapacitated:true} or {Dead:true});
+                    __instance.Medical is {Incapacitated:true} or {Dead:true},TameRope.Tied(__instance));
         }
     }
 }

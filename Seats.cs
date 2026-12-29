@@ -19,7 +19,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
     // Persistent assignments and actual seats are independent, including manual rides.
     internal SortedDictionary<ulong,ulong> Pairs=new(), Active=new();
     internal readonly Dictionary<CharacterId,CharacterId> Mounted=new();
-    readonly Dictionary<CharacterId,(CharacterId Animal,bool Notify)> Pending=new();
+    readonly Dictionary<CharacterId,(CharacterId Animal,bool Notify,bool Run)> Pending=new();
     readonly Dictionary<CharacterId,CharacterId> riders=new();
 
     void RefreshLoads(World w,bool updateSpeed=false)
@@ -39,6 +39,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
                 if(Member(w,animal) is {Animal:not null} beast)
                 {
                     if(!riders.ContainsKey(animal)) Saddle.Unridden(w,beast,surfaces);
+                    MeasureEntry(w,beast);
                     Load.Refresh(w,beast,riders.TryGetValue(animal,out var id)?Member(w,id):null);
                     if(updateSpeed) Load.Limit(w,animal.Slot,beast);
                 }
@@ -47,9 +48,38 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
     static readonly uint Owner=CarrierId.OwnerOf(Entry.Key);
     static readonly uint OldOwner=CarrierId.OwnerOf("KenshiRidingMeitou");
 
-    static CharacterCold Member(World w,CharacterId id) =>
-        !id.IsNone && w.Characters.TryResolveNext(id,out var slot) &&
-        w.Characters.Cold(slot) is {IsPlayer:true} c ? c : null;
+    // A dismissed character is still in the world. Only use the resolved
+    // object to release our own attachments, never to issue NPC orders.
+    static CharacterCold Resolve(World w,CharacterId id)=>
+        !id.IsNone && w.Characters.TryResolveNext(id,out var slot) ? w.Characters.Cold(slot) : null;
+
+    static CharacterCold Member(World w,CharacterId id)=>
+        Resolve(w,id) is {IsPlayer:true} c ? c : null;
+
+    // Never use this accessor for authorizing player orders or assignments.
+    static CharacterCold Actor(World w,CharacterId id)=>
+        Resolve(w,id) is {} c && (c.IsPlayer || w.SystemOf<Seats>()?.IsPatrolActor(id)==true) ? c : null;
+
+    // A tether grants a seat only. Never expose the animal through Member,
+    // which also authorizes assignments, orders, follow jobs and steering.
+    static CharacterCold RidingAnimal(World w,CharacterId id)=>
+        Resolve(w,id) is {} c && (c.IsPlayer || Tethered(w,id) || w.SystemOf<Seats>()?.bolting.Contains(id)==true) ? c : null;
+
+    static bool Departed(CharacterCold c)=>c is {IsPlayer:false} or {Medical.Dead:true};
+
+    void CheckAssignments(World w)
+    {
+        // Absence alone is not proof of death (streaming/loading).
+        List<ulong> remove=null;
+        foreach(var (r,a) in Pairs)
+        {
+            var rider=Resolve(w,w.LastingIds.Find(new(r)));
+            var animal=Resolve(w,w.LastingIds.Find(new(a)));
+            if(Departed(rider) || Departed(animal) || animal?.Race?.StringId==BehemothHand)
+                (remove??=new()).Add(r);
+        }
+        if(remove!=null)foreach(var key in remove)Pairs.Remove(key);
+    }
 
     static bool RestingMount(CharacterCold c) => c is {Animal:not null,InSomething:HeldState.Bed};
 
@@ -59,6 +89,28 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
     static bool Available(CharacterCold c) => c!=null && !RestingMount(c) && c.Medical?.Incapacitated!=true &&
         c.Medical?.Dead!=true && !c.IsImprisoned && c.CarriedBy.IsNone && c.Carrying.IsNone &&
         (c.ModHold==null || c.ModHold.By.Owner==Owner);
+
+    void PublishBridle(World w,Roster v,CharacterId id,CharacterCold c)
+    {
+        if(!BridleItem.Equipped(c))return;
+        bool saddled=Saddle.Worn(c);
+        var link=new ReinPose(BridleVisual.For(c.Race.StringId,saddled),c.Animal.Scale(c.Age),saddled);
+        if(saddled && !link.Rig.Mechanical)
+        {
+            link.Front=Saddle.Front(c);
+            link.War=Saddle.IsCombat(c.Inventory.Backpack.Record);
+        }
+        if(riders.TryGetValue(id,out var rider) && poses.TryGetValue(rider,out var seated) &&
+            !seated.Combat && Actor(w,rider)?.DrawAnchor is {} mount)
+        {
+            link.Anchor=mount;
+            link.Ground=seated.Ground;
+            if(ui.Current.Grips.TryGetValue(rider,out var prior) && prior.Anchor==mount)
+                link.Hands=prior.Hands;
+            v.Grips[rider]=link;
+        }
+        if(!link.Rig.Mechanical || link.Anchor!=null)v.Bridles[id]=link;
+    }
 
     public object Publish(World w)
     {
@@ -75,24 +127,8 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
                 {
                     if(!Rideable(c))continue;
                     v.Animals.Add(id);
-                    if(!BridleItem.Equipped(c))continue;
-                    bool saddled=Saddle.Worn(c);
-                    var link=new ReinPose(BridleVisual.For(c.Race.StringId,saddled),c.Animal.Scale(c.Age),saddled);
-                    if(saddled && !link.Rig.Mechanical)
-                    {
-                        link.Front=Saddle.Front(c);
-                        link.War=Saddle.IsCombat(c.Inventory.Backpack.Record);
-                    }
-                    if(riders.TryGetValue(id,out var rider) && poses.TryGetValue(rider,out var seated) &&
-                        !seated.Combat && Member(w,rider)?.DrawAnchor is {} mount)
-                    {
-                        link.Anchor=mount;
-                        link.Ground=seated.Ground;
-                        if(ui.Current.Grips.TryGetValue(rider,out var prior) && prior.Anchor==mount)
-                            link.Hands=prior.Hands;
-                        v.Grips[rider]=link;
-                    }
-                    if(!link.Rig.Mechanical || link.Anchor!=null)v.Bridles[id]=link;
+                    if(Available(c) && !Mounted.ContainsValue(id) && !Waiting(id))v.FreeMounts.Add(id);
+                    PublishBridle(w,v,id,c);
                 }
             }
         }
@@ -104,10 +140,32 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
             v.Owners[animal]=id;
             v.Assigned[id]=w.Characters.NameOf(animal);
         }
+        foreach(var animal in patrolAnimals)
+            if(Resolve(w,animal) is {} mount)PublishBridle(w,v,animal,mount);
         v.Mounted.UnionWith(Mounted.Keys);
         v.Pending.UnionWith(Pending.Keys);
         foreach(var pair in poses) v.Poses.Add(pair.Key,pair.Value);
+        PublishRamMenu(w,v);
+        PublishTames(w,v);
+        PublishRuns(w,v);
+        v.Apostate=StartingApostate(w);
         return ui.Current=v;
+    }
+
+    // Keep eligible pairs available when the player switches modes while paused.
+    void PublishRamMenu(World w,Roster v)
+    {
+        var table=w.Characters;
+        foreach(var (rider,bull) in Mounted)
+        {
+            if(!RamReady(w,rider)) continue;
+            for(int i=0;i<table.HighWater;i++)
+            {
+                if(!table.Next[i].Alive || table.Cold(i) is not {IsPlayer:false,Animal:null}) continue;
+                var target=table.IdOf(i);
+                if(RamTarget(w,bull,target)) v.RamTargets.Add((rider,target));
+            }
+        }
     }
 
     void Change(World w,Assign cmd)
@@ -156,7 +214,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
 
     static void Stop(World w,CharacterId id)
     {
-        if(Member(w,id)!=null) MovementSystem.Stop(w.Characters,id.Slot);
+        if(Actor(w,id)!=null) MovementSystem.Stop(w.Characters,id.Slot);
     }
 
     // MovementSystem.Stop alone leaves the previous move/follow order queued.
@@ -187,12 +245,12 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
             if(!Pairs.TryGetValue(person.LastingId.Value,out ulong a)) return Refuse();
             animal=w.LastingIds.Find(new(a));
         }
-        var beast=Member(w,animal);
+        var beast=single?.Animal!=null ? ApproachTarget(w,id,animal) : Member(w,animal);
         if(!Available(beast) || !Rideable(beast) || Mounted.ContainsValue(animal) ||
            Pending.Values.Any(request=>request.Animal==animal)) return Refuse(beast);
         if(!CheckLegs(person,beast,single!=null)) return false;
-        Pending.Add(id,(animal,single!=null));
-        Brake(w,animal);
+        Pending.Add(id,(animal,single!=null,!beast.IsPlayer && !Tethered(w,animal)));
+        if(beast.IsPlayer) Brake(w,animal);
         Approach(w,id,animal,true);
         return true;
     }
@@ -200,8 +258,9 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
     void Approach(World w,CharacterId id,CharacterId animal,bool first)
     {
         var rider=Member(w,id);
-        var beast=Member(w,animal);
-        if(!Available(rider) || !Available(beast) || !Rideable(beast))
+        var beast=ApproachTarget(w,id,animal);
+        if(!Available(rider) || !Available(beast) || !Rideable(beast) || Mounted.ContainsValue(animal) ||
+           Pending[id].Run!=(!beast.IsPlayer && !Tethered(w,animal)))
         {
             if(RestingMount(beast) && Pending[id].Notify) ui.Notes.Enqueue(T("MountInBed",beast.Name));
             Cancel(w,id);
@@ -217,6 +276,28 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
             var a=w.LastingIds.GetOrGive(animal).Value;
             if(r==0 || a==0) { Cancel(w,id); return; }
             Pending.Remove(id);
+            if(!beast.IsPlayer)
+            {
+                StopOrders(w,id);
+                Active[r]=a;
+                Mounted.Add(id,animal);
+                Seat(w,id,animal,rider,beast);
+                if(Tethered(w,animal))TetherMounted(w,animal,id);
+                else StartRun(w,id,animal,r);
+                return;
+            }
+            // Preserve a previously suspended follow across this one-off ride.
+            if(loose.TryGetValue(a,out var previous))
+            {
+                LeaveLoose(w,animal,beast);
+                if(Locked(beast,true))
+                {
+                    // A trip without steering is still part of the same
+                    // suspension. Don't replace the original animal switches.
+                    loose[a]=previous;
+                }
+                if(previous.Follow!=0)pausedFollow[a]=(previous.Follow,previous.Guard);
+            }
             BoardOrders(w,id,animal,rider,beast);
             Active[r]=a;
             Mounted.Add(id,animal);
@@ -245,9 +326,11 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
         {
             var current=SeatKey.For(beast,rider);
             rider.DrawAnchor=Anchor.Fit(w,animal,beast,rider,surfaces,current,out var fitted);
+            if(rider.DrawAnchor!=null)
+                RememberHeight(rider,fitted.Pelvis.Y+fitted.Lift-fitted.Ground);
             fittedFor[id]=SeatKey.For(beast,rider);
             var last=poses.GetValueOrDefault(id);
-            poses[id]=fitted with {Yaw=last.Yaw,Lean=last.Lean,Combat=last.Combat};
+            poses[id]=fitted with {Yaw=last.Yaw,Lean=last.Lean,Combat=last.Combat,WatchAfterMove=last.WatchAfterMove};
             rider.ModHold=new CharacterHold(CarrierId.Of(Entry.Key,animal.Slot+1));
         }
         var heading=Quaternion.CreateFromAxisAngle(Vector3.UnitY,hot.Yaw);
@@ -266,6 +349,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
         if(rider.DrawAnchor==null)
         {
             float offset=MathF.Max(1,beast.FootprintRadius*2*beast.Animal.Scale(beast.Age)-4);
+            if(refresh)RememberHeight(rider,offset);
             clip=clip with {Drawn=new ModClipPose(hot.Position+Vector3.UnitY*offset,heading)};
         }
         rider.ModClip=clip;
@@ -286,19 +370,47 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
         }
     }
 
+    internal void ThrowTetherRider(World w,CharacterId rider)
+    {
+        if(Mounted.TryGetValue(rider,out var animal) && Tethered(w,animal))
+            FallNow(w,rider,false);
+    }
+
     void Down(World w,CharacterId id)
     {
         Cancel(w,id);
         if(!Mounted.Remove(id,out var animal)) return;
-        Saddle.Remove(w,id,Member(w,animal));
+        Saddle.Remove(w,id,Resolve(w,animal));
+        if(patrols.TryGetValue(id,out var npc))
+        {
+            PatrolDown(w,id,npc);
+            return;
+        }
         EndAid(w,id,animal);
         var rider=Member(w,id);
         var beast=Member(w,animal);
-        ulong key=beast?.LastingId.Value ?? (rider==null?0:Active.GetValueOrDefault(rider.LastingId.Value));
-        ulong riderKey=rider?.LastingId.Value ?? Active.FirstOrDefault(k=>k.Value==key).Key;
+        var landingBeast=beast??RidingAnimal(w,animal);
+        if(Tethered(w,animal))TetherDown(w,animal);
+        ulong key=Resolve(w,animal)?.LastingId.Value ?? Active.GetValueOrDefault(Resolve(w,id)?.LastingId.Value??0);
+        ulong riderKey=Resolve(w,id)?.LastingId.Value ?? Active.FirstOrDefault(k=>k.Value==key).Key;
         Active.Remove(riderKey);
-        Release(rider);
+        heights.Remove(riderKey);
+        CancelRam(id);
+        Release(Resolve(w,id));
+        StopRoam(w,animal);
+        noSteering.Remove(animal);
         RestoreJobs(key,beast);
+        // Like a loose mount without its bridle, a prisoner must wait for
+        // control to return before resuming the suspended jobs and order.
+        if(beast!=null && (beast.IsImprisoned || Locked(beast,false)) && beast.Medical?.Dead!=true)
+        {
+            pausedFollow.TryGetValue(key,out var suspended);
+            if(suspended.Target==riderKey && (rider==null || Departed(rider)))suspended=default;
+            loose.TryAdd(key,new(beast.Orders&looseMask,beast.HoldPoint,suspended.Target,suspended.Guard,0));
+            beast.Orders=(beast.Orders&~looseMask)|CharacterOrders.AllJobsOff;
+            beast.HoldPoint=null;
+        }
+        else if(beast!=null)LeaveLoose(w,animal,beast);
         ResumeFollow(w,animal,beast,key,id,rider,riderKey);
         poses.Remove(id);
         fittedFor.Remove(id);
@@ -307,10 +419,20 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
         EndApproach(w,animal);
         parts.Remove(id);
         falls.TryRemove(id,out _);
-        if(rider==null || beast==null || !rider.CarriedBy.IsNone || rider.Medical?.Incapacitated==true) return;
+        if(runaway.ContainsKey(id))EndRun(w,id,riderKey);
+        // A cell, bed or carrier controls the position. Moving either prisoner
+        // or the free partner beside the new cell would teleport them.
+        if(rider==null || landingBeast==null || rider.InSomething!=HeldState.None || landingBeast.InSomething!=HeldState.None ||
+            !rider.CarriedBy.IsNone || !landingBeast.CarriedBy.IsNone || rider.Medical?.Incapacitated==true || rider.Medical?.Dead==true)return;
+        if(LandingPoint(w,id,animal,rider,landingBeast) is {} landing)
+            w.Characters.Place(id.Slot,landing,w.Characters.Next[animal.Slot].Yaw,CharacterTask.Idle);
+    }
+
+    Vector3? LandingPoint(World w,CharacterId id,CharacterId animal,CharacterCold rider,CharacterCold beast)
+    {
         var hot=w.Characters.Next[animal.Slot];
         float width=Anchor.Width(beast,beast.Inventory?.Backpack!=null);
-        float length=Anchor.Bull(beast)?22*beast.Animal.Scale(beast.Age):Math.Max(width,(beast.Race?.HullZ??0)*.5f);
+        float length=Anchor.Bull(beast)?BullHalfLength(beast):Math.Max(width,(beast.Race?.HullZ??0)*.5f);
         float person=Math.Max(3,CombatSteering.Radius(rider));
         float side=Math.Max(width,CombatSteering.Radius(beast))+person+2;
         for(int i=0;i<16;i++)
@@ -325,23 +447,44 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
             float y=w.Walkability.GroundHeight(p.X,p.Z,p.Y);
             if(!float.IsFinite(y) || Math.Abs(y-p.Y)>5) continue;
             p.Y=y;
-            w.Characters.Place(id.Slot,p,hot.Yaw,CharacterTask.Idle);
-            break;
+            if(EntryLanding(w,id,p,person))return p;
         }
+        return null;
     }
 
     public void Schedule(World w)
     {
+        FinishTethers(w);
+        TickTethers(w);
+        CheckAssignments(w);
+        CheckPatrols(w);
         ApplyFalls(w);
+        RunCombatTick(w);
+        ManageTack(w);
+        RamTick(w);
+        EntryTick(w);
         foreach(var (id,request) in Pending.ToArray()) Approach(w,id,request.Animal,false);
         foreach(var (id,animal) in Mounted.ToArray())
         {
+            if(runaway.TryGetValue(id,out var ride)){RideRun(w,id,ride);continue;}
+            if(patrols.ContainsKey(id))
+            {
+                RidePatrol(w,id,animal);
+                continue;
+            }
             var rider=Member(w,id);
-            var beast=Member(w,animal);
+            var beast=RidingAnimal(w,animal);
             if(!Available(rider) || !Available(beast) || !Rideable(beast)) { Down(w,id); continue; }
+            if(!beast.IsPlayer)
+            {
+                // The post owns the animal's position and AI. Only update the
+                // passenger, without turning or steering the mount for combat.
+                Seat(w,id,animal,rider,beast);
+                continue;
+            }
             CopyOrders(w,animal,rider,beast);
             PauseJobs(w,animal,beast);
-            SyncFollow(w,id,animal,rider,beast);
+            if(!Locked(beast,true)) SyncFollow(w,id,animal,rider,beast);
             CombatPlan(w,id,animal,rider,beast);
             CheckAidJob(w,id,animal,rider,beast);
             Seat(w,id,animal,rider,beast);
@@ -354,15 +497,18 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
     {
         // Movement has finished for all partitions. Only write this partition's riders.
         foreach(var (id,animal) in Mounted)
-            if(id.Slot>=part.Start && id.Slot<part.End && Member(w,id) is {} rider &&
-                Member(w,animal) is {} beast && rider.ModHold?.By.Owner==Owner)
+            if(id.Slot>=part.Start && id.Slot<part.End && Actor(w,id) is {} rider &&
+                (Actor(w,animal)??RidingAnimal(w,animal)) is {} beast && rider.ModHold?.By.Owner==Owner)
                 Seat(w,id,animal,rider,beast,refresh:false);
     }
 
     public void Inputs(World w,IReadOnlyList<SimCommand> commands)
     {
+        RamInputs(w,commands);
         // Also process toggles while paused, before a possible dismount.
         if(commands.Count!=0) SyncStances(w);
+        FinishTethers(w);
+        TameInputs(w,commands);
         foreach(var cmd in commands)
         {
             switch(cmd)
@@ -371,14 +517,14 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
                 case RideOrder single:
                     if(single.Action==ActionKind.Mount) Start(w,single.Rider,single);
                     else if(single.Action==ActionKind.Cancel) Cancel(w,single.Rider);
-                    else if(single.Action==ActionKind.Dismount && Mounted.ContainsKey(single.Rider)) Down(w,single.Rider);
+                    else if(single.Action==ActionKind.Dismount && Mounted.ContainsKey(single.Rider)) AskDown(w,single.Rider,true);
                     break;
                 case SquadOrder order:
                     var team=w.Squads.All.FirstOrDefault(s=>s.Id==order.Squad && s.Faction==w.Player.Faction);
                     if(team==null) break;
                     bool any=false;
                     foreach(var id in team.Members)
-                        if(order.Mount) any|=Start(w,id); else Down(w,id);
+                        if(order.Mount) any|=Start(w,id); else AskDown(w,id,false);
                     if(!any && order.Mount) ui.Notes.Enqueue(T("NoPairs"));
                     break;
                 case StopCommand stop:

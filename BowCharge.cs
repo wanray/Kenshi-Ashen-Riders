@@ -30,7 +30,8 @@ public sealed partial class Seats
                cold.InCombat || s.TargetSlot>=0 || s.AttackTech>=0 || s.ShotTick==world.Tick ||
                (cold.Orders&CharacterOrders.Ranged)==0 || cold.Fighter?.Crossbow is not {} bow ||
                Settings.Current.Get("BowAutoLoad")==0 || !Available(cold) || cold.InSomething!=HeldState.None ||
-               !cold.Medical.BothArmsWork || cold.Medical.Prone || cold.WaterState==3) return;
+               !cold.Medical.BothArmsWork || cold.Medical.Prone || cold.WaterState==3 ||
+               world.SystemOf<Seats>()?.Fleeing(world.Characters.IdOf(i))==true) return;
             var task=(CharacterTask)world.Characters.Previous[i].Task;
             if(task is not (CharacterTask.Idle or CharacterTask.Wander or CharacterTask.GoTo or CharacterTask.Follow)) return;
             if(!bow.InfiniteAmmo && Ammunition.FirstCarried(cold.Inventory,bow.Data)<0) return;
@@ -81,6 +82,7 @@ public sealed partial class Seats
     // SystemAnchor.End observes the completed combat buffer after ammunition effects.
     public void SlowWorld(World world)
     {
+        PatrolTick(world);
         var combat=world.SystemOf<CombatSystem>();
         if(combat==null || restoreCharges) return;
         charged.Clear();
