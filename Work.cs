@@ -14,6 +14,49 @@ namespace AshenRiders;
 
 public sealed partial class Seats
 {
+    // Keep the editable job list in Meitou. Only the two switches belong
+    // to the bookmark, so changes to combat orders survive dismounting.
+    const CharacterOrders JobSwitches=CharacterOrders.Jobs|CharacterOrders.AllJobsOff;
+    readonly SortedDictionary<ulong,CharacterOrders> pausedJobs=new();
+
+    void PauseJobs(World w,CharacterId animal,CharacterCold beast)
+    {
+        ulong key=beast.LastingId.Value;
+        if(!pausedJobs.ContainsKey(key)) pausedJobs.Add(key,beast.Orders&JobSwitches);
+        beast.Orders=(beast.Orders&~JobSwitches)|CharacterOrders.AllJobsOff;
+        // A pre-0.2.27 save can restore a job already in progress.
+        if(beast.Running is {Source:TaskSource.Job,Implicit:false})
+        {
+            TaskStart.End(w,animal.Slot,TaskEnd.Stopped);
+            beast.Replan=true;
+        }
+    }
+
+    void RestoreJobs(ulong key,CharacterCold beast)
+    {
+        if(!pausedJobs.Remove(key,out var prior) || beast==null)return;
+        beast.Orders=(beast.Orders&~JobSwitches)|prior;
+        beast.Replan=true;
+    }
+
+    // Guard both the urgent and ordinary job passes. A resumed trip can
+    // bypass the job switches. Orders mirrored from the rider are separate.
+    [HarmonyPatch]
+    static class AnimalJobs
+    {
+        static System.Reflection.MethodBase TargetMethod()=>
+            AccessTools.Method(AccessTools.Inner(typeof(DecisionSystem),"JobSource"),"CanRun");
+
+        static bool Prefix(World world,int slot,ref DecisionCheck __result)
+        {
+            if(world.Characters.Cold(slot) is not {IsPlayer:true,Animal:not null} ||
+               world.SystemOf<Seats>() is not {} seats ||
+               !seats.Mounted.ContainsValue(world.Characters.IdOf(slot)))return true;
+            __result=DecisionCheck.No("mounted");
+            return false;
+        }
+    }
+
     // Storage and hauling have their own rows. They still work outdoors.
     static bool MachineWork(TaskType row) =>
         row is TaskType.OperateMachinery or TaskType.OperateAutomaticMachinery or TaskType.UseTrainingDummy;

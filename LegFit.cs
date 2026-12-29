@@ -4,7 +4,7 @@ using Meitou.Data.Characters;
 
 namespace AshenRiders;
 
-internal enum RidingStyle { Astride, Tucked, Extended }
+internal enum RidingStyle { Astride, Tucked, Extended, Compact }
 
 // A common plane for thigh and shin. Positive pitch raises the knee.
 // Components are local to the outward, up and forward axes of each leg.
@@ -67,7 +67,7 @@ internal readonly record struct LegFit(LegAngles Left,LegAngles Right,float Befo
     // Use the surface of the animal and rigid armour. Soft panniers allow
     // legs in the gaps. The bag determines seat elevation separately.
     internal static LegFit Solve(Surface body,Surface armour,Vector3 seat,float scale,
-        LegSize left,LegSize right,float halfWidth,bool broad=false,bool slim=false)
+        LegSize left,LegSize right,float halfWidth,bool broad=false,bool slim=false,bool machine=false,bool low=false)
     {
         if(body==null || !left.Valid || !right.Valid)return default;
         // The chair clip can rotate the pelvis slightly. Sample along the same
@@ -104,6 +104,56 @@ internal readonly record struct LegFit(LegAngles Left,LegAngles Right,float Befo
         }
         float Score(LegAngles a,LegAngles b)=>Math.Max(Overlap(left,a,1),Overlap(right,b,-1));
         float initial=Score(l,r);
+        if(low)
+        {
+            // Fold both legs together. Reserve room below the toes for
+            // footwear and the difference between the bind and idle poses.
+            float cost=float.PositiveInfinity;
+            LegFit bestSeat=default;
+            float Clearance(LegSize leg,LegAngles option)
+            {
+                var (upper,lower)=option.Directions(side,forward);
+                return seat.Y+leg.Hip.Y+upper.Y*leg.Thigh+lower.Y*leg.Shin
+                    -.37f*leg.Toe-body.Floor*scale;
+            }
+            foreach(float turn in new[]{.12f,.2f,.28f,.36f,.44f})
+            foreach(float pitch in new[]{-.54f,-.42f,-.30f,-.18f,-.06f,.06f,.18f})
+            foreach(float lower in new[]{-2.10f,-2.24f,-2.38f,-2.52f})
+            {
+                if(pitch-lower>2.54f)continue;
+                var option=new LegAngles(turn,.14f,pitch,lower,RidingStyle.Compact);
+                float gap=Math.Min(Clearance(left,option),Clearance(right,option));
+                float depth=Score(option,option);
+                float price=8*Math.Max(0,1.55f-gap)+4*depth+Math.Abs(turn-.2f)
+                    +Math.Abs(pitch+.42f)+.6f*Math.Abs(lower+2.24f);
+                if(price>=cost)continue;
+                cost=price;
+                bestSeat=new(option,option,initial,depth);
+            }
+            return bestSeat;
+        }
+        if(machine)
+        {
+            // A flat chassis supports bent legs in front. Let the heels
+            // hang beyond the rim instead of straddling the whole deck.
+            float cost=float.PositiveInfinity;
+            LegFit bestSeat=default;
+            foreach(float turn in new[]{.17f,.24f,.32f,.4f})
+            foreach(float pitch in new[]{-.45f,-.27f,-.12f,0f,.12f,.24f,.36f,.46f})
+            foreach(float lower in new[]{-1.6f,-1.37f,-1.1f,-.90f,-.70f,-.52f,-.36f,-.24f,-.12f})
+            {
+                if(pitch-lower<.25f || pitch-lower>1.92f)continue;
+                var style=lower< -1.05f?RidingStyle.Astride:RidingStyle.Extended;
+                var option=new LegAngles(turn,0,pitch,lower,style);
+                var depth=Score(option,option);
+                float price=5*depth+Math.Abs(turn-.24f)*1.6f+
+                    Math.Abs(pitch+.18f)*.7f+Math.Abs(lower+1.37f)*.33f;
+                if(price>=cost)continue;
+                cost=price;
+                bestSeat=new(option,option,initial,depth);
+            }
+            return bestSeat;
+        }
         // Start close to a narrow trunk. Measure clearance against the skin
         // instead of using the creature's full leg span to spread the rider.
         if(slim)

@@ -11,11 +11,11 @@ internal readonly record struct SeatKey(CharacterAppearance Beast,CharacterAppea
     string Bag,float Scale)
 {
     internal static SeatKey For(CharacterCold beast,CharacterCold rider)=>
-        new(beast.DrawnAppearance()??beast.Appearance,rider.Appearance,
+        new(BridleVisual.Base(beast.DrawnAppearance()??beast.Appearance),rider.Appearance,
             beast.Inventory?.Backpack?.Record,Math.Max(.1f,beast.Animal.Scale(beast.Age)));
 
     internal bool Matches(CharacterCold beast,CharacterCold rider)=>
-        ReferenceEquals(Beast,beast.DrawnAppearance()??beast.Appearance) &&
+        ReferenceEquals(Beast,BridleVisual.Base(beast.DrawnAppearance()??beast.Appearance)) &&
         ReferenceEquals(Rider,rider.Appearance) && Bag==beast.Inventory?.Backpack?.Record &&
         Math.Abs(Scale-beast.Animal.Scale(beast.Age))<=.01f;
 }
@@ -48,20 +48,25 @@ internal static class Anchor
         var person=rigs.For(rider.Appearance);
         if(body?.Rig==null || person?.Rig==null) return null;
         bool bull=Bull(beast),saddled=Saddle.Worn(beast);
-        bool pack=key.Bag!=null && (!Saddle.IsSaddle(key.Bag) || saddled);
+        // Skeleton Rebirth fills backpack_attach with an internal Cargo
+        // Hatch after spawning. Invisible storage cannot support a rider.
+        bool pack=saddled || (key.Bag!=null && !Saddle.IsSaddle(key.Bag) &&
+            key.Beast.Parts.Any(p=>p.Record?.StringId==key.Bag && !string.IsNullOrWhiteSpace(p.Mesh)));
         var frame=saddled?SaddleFrame.For(beast,key.Beast,body,surfaces,w):null;
         bool saddle=frame.HasValue;
         // The garru's hump is centred over Spine1 (bind z=-2.83, y=18.93).
         // Spine2 at z=+1.71 is already five units down the front slope.
         bool garru=!bull && key.Beast.BodyMesh?.EndsWith("pack_beast.mesh",StringComparison.OrdinalIgnoreCase)==true;
         // Load-bearing surfaces away from the origin. Bind to the bone
-        // carrying the contacts, including the forearm on the Behemoth.
+        // carrying the contacts.
         var (station,fixedBone)=pack ? (0f,null) : beast.Race?.StringId switch
         {
-            "1535104-Throes of Obedience.mod"=>(-59.7f,"lower"),
-            "42068-small_changes_otto.mod"=>(-7f,"Bip01 Spine1"),
+            "42068-small_changes_otto.mod"=>(SaddleFrame.CageStation,SaddleFrame.CageBone),
             "3987-gamedata.base"=>(-4f,"Bip01 Spine1"),
             "56112-Newwworld.mod"=>(-11f,"Bip01 Spine"),
+            // The Crimper stands up to run. The thorax rotates through
+            // 66 degrees, while the cranial shield stays under the rider.
+            "65260-Newwworld.mod"=>(14.45f,"Bip01 Head"),
             "3966-gamedata.base"=>(0f,"Bip01 Spine"),
             "42070-small_changes_otto.mod" or "48689-rebirth.mod"=>(0f,"Bip01 Spine"),
             "5025066-Reactive World.mod"=>(-1.42f,"Bip01 Spine"),
@@ -104,7 +109,7 @@ internal static class Anchor
         float width=garru?3.6f*scale:Width(beast,pack);
         // A pack has its own support point. On a bare back align the pelvis
         // and the collision samples to the same centre of the rib cage.
-        float x=garru?(skin?.BackCentre(z,width/scale)??-.46f):
+        float x=fixedBone=="Bip01 Head"?-.22f:garru?(skin?.BackCentre(z,width/scale)??-.46f):
             pack || dog || fixedBone!=null || skin==null?0:skin.BackCentre(z,Width(beast,false)/scale);
         float back=skin?.At(x,z)??float.NegativeInfinity;
         if(garru && !float.IsFinite(back))back=27.5f;
@@ -118,10 +123,13 @@ internal static class Anchor
             if(bag!=null)top=Math.Max(top,bag.At(x,z));
         }
         var origin=new Vector3(x*scale,top*scale+clearance,z*scale);
-        bool slim=!pack && beast.Race?.StringId is "3992-gamedata.base" or "50641-rebirth.mod" or
+        bool low=!pack && beast.Race?.StringId is "3992-gamedata.base" or "50641-rebirth.mod";
+        bool slim=!pack && beast.Race?.StringId is
             "43870-rebirth.mod" or "1535099-Grievewraiths.mod" or "1535109-Grievewraiths.mod";
+        bool machine=beast.Race?.StringId is "42070-small_changes_otto.mod" or "48689-rebirth.mod"
+            or "5025066-Reactive World.mod" or "56112-Newwworld.mod" or "65260-Newwworld.mod";
         var legs=LegFit.Solve(skin,armour??(garru?bag:null),origin,scale,left,right,width,
-            fixedBone!=null || (!pack && beast.Race?.StringId=="65260-Newwworld.mod"),slim);
+            fixedBone!=null,slim,machine,low);
         // On wide bulls the hump can force short legs up. Try the flatter
         // part of the back just behind the usual seat, on the same spine bone.
         if(bull && !pack && skin!=null && legs.Left.Style!=RidingStyle.Astride)
@@ -156,16 +164,27 @@ internal static class Anchor
             top=mount.Seat.Y;
             if(left.Valid && right.Valid)
             {
-                irons=new(RidingLeg.Fit(left,1,scale,clearance,mount),RidingLeg.Fit(right,-1,scale,clearance,mount));
+                float forward=mount.Crab?Math.Max(RidingLeg.ShellOffset(left),RidingLeg.ShellOffset(right)):0;
+                z+=forward/scale;
+                clearance+=.24f*forward;
+                irons=new(RidingLeg.Fit(left,1,scale,clearance,mount,forward),RidingLeg.Fit(right,-1,scale,clearance,mount,forward));
             }
         }
         Saddle.Fit(beast,key.Beast,irons,frame);
+        // The skin under the pelvis on both swamp lizard variants follows
+        // Spine. Spine1 nods with the neck by over 30 degrees on a walk.
+        if(!pack && beast.Race?.StringId is ("42071-small_changes_otto.mod" or "44910-rebirth.mod")
+            && body.Rig.Handle("Bip01 Spine") is int supportIndex)
+        {
+            bone=body.Rig.ByHandle[supportIndex];
+            (spine,orientation)=Rest(body,null,supportIndex);
+        }
         var seat=new Vector3(x-spine.X,top-spine.Y+clearance/scale,z-spine.Z);
         var relative=seat-(pelvis-Vector3.UnitY*person.GroundOffset)/scale;
         var rotation=Quaternion.Inverse(orientation);
         if(!float.IsFinite(relative.LengthSquared()) || !float.IsFinite(rotation.LengthSquared())) return null;
         pose=new MountedPose(pelvis,top*scale+clearance-body.GroundOffset-pelvis.Y+person.GroundOffset,
-            width,pack,scale,Legs:legs,Irons:irons);
+            width,pack,scale,Legs:legs,Irons:irons,Ground:person.GroundOffset);
         return new DrawAnchor(animal,bone.Name,Vector3.Transform(relative,rotation),rotation);
     }
 

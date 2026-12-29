@@ -120,6 +120,7 @@ public class Settings
             v[key]=new(key,T(key),T("BowSpread"),degrees,0,90,.5f){ Hint=T("BowSpreadHint") };
         var ids=context.Data.OfType(FcsRecordType.AnimalCharacter)
             .SelectMany(a=>a.GetReferences("race")).Select(r=>r.TargetStringId).ToHashSet(StringComparer.Ordinal);
+        ids.Remove(Seats.BehemothHand);
         foreach(var r in context.Data.OfType(FcsRecordType.Race).Where(r=>ids.Contains(r.StringId)).OrderBy(r=>r.StringId,StringComparer.Ordinal))
         {
             string key=Key("Race_",r.StringId);
@@ -131,7 +132,7 @@ public class Settings
             if(item?.Contents is not {Width:>0,Height:>0} || !src.races.Keys.Any(id=>item.WearableBy(id,true))) continue;
             string key=Key("Pack_",record.StringId);
             bool saddle=Saddle.IsSaddle(record.StringId);
-            if(saddle)
+            if(saddle && record.StringId is Saddle.Travel or Saddle.Combat)
             {
                 string kind=record.StringId==Saddle.Combat?"Combat":"Travel";
                 var recordType=typeof(Meitou.Data.GameRecord);

@@ -15,13 +15,15 @@ internal static class Saddle
 {
     internal const string Travel="2-AshenRiders.mod";
     internal const string Combat="4-AshenRiders.mod";
-    internal static bool IsSaddle(string record)=>record is Travel or Combat;
+    internal const string LargeTravel="7-AshenRiders.mod",LargeCombat="8-AshenRiders.mod";
+    internal static bool IsCombat(string record)=>record is Combat or LargeCombat;
+    internal static bool IsSaddle(string record)=>record is Travel or LargeTravel or Combat or LargeCombat;
     const string Key="AshenRiders.Riding";
     internal static bool Worn(CharacterCold beast)=>beast?.Inventory?.Backpack is {} pack &&
         IsSaddle(pack.Record) && beast.Race is {} race && pack.WearableBy(race.StringId,true);
     internal static float Threshold(CharacterCold beast)=>
         Worn(beast) && Settings.Current.Get("SaddleBonus")!=0 ?
-            (beast.Inventory.Backpack.Record==Combat?1.10f:1.05f) : 1;
+            (IsCombat(beast.Inventory.Backpack.Record)?1.10f:1.05f) : 1;
 
     // Keyed terms replace the previous value. Never change the learned level.
     internal static void Apply(World w,CharacterId rider,CharacterCold beast)
@@ -34,7 +36,7 @@ internal static class Saddle
             return;
         }
         void Add(StatsEnumerated stat,float value)=>set.Set(Key,ModifierTarget.Of(stat),ModifierOp.Add,value,0);
-        bool combat=bonus && beast.Inventory.Backpack.Record==Combat;
+        bool combat=bonus && IsCombat(beast.Inventory.Backpack.Record);
         float melee=combat?15:bonus?2:-30;
         set.Set(Key,ModifierTarget.Of(StatsEnumerated.Dexterity),ModifierOp.Multiply,combat?1.10f:bonus?1.05f:.6f,0);
         Add(StatsEnumerated.MeleeAttack,melee);
@@ -52,7 +54,10 @@ internal static class Saddle
 
     // Only the rendered copy changes. An appearance can be shared by several
     // characters and must not be edited in place or retained across worlds.
-    sealed record Fitting(CharacterAppearance Source,CharacterAppearance Drawn,float Scale);
+    sealed record Fitting(CharacterAppearance Source,CharacterAppearance Drawn,float Scale,SaddleFrame? Frame=null);
+    internal static SaddleFrame? Front(CharacterCold beast)=>
+        Fittings.TryGetValue(beast,out var fit) && fit.Frame.HasValue ? fit.Frame :
+        Anchor.Bull(beast) && !Anchor.Hornless(beast) ? new SaddleFrame("Bip01 Spine1","",Matrix4x4.Identity) : null;
     static readonly ConditionalWeakTable<CharacterCold,Fitting> Fittings=new();
     static readonly Func<CharacterAppearance,CharacterAppearance> Clone=
         AccessTools.Method(typeof(CharacterAppearance),"CopyFull").CreateDelegate<Func<CharacterAppearance,CharacterAppearance>>();
@@ -61,7 +66,7 @@ internal static class Saddle
     internal static void Unridden(World w,CharacterCold beast,Surfaces surfaces)
     {
         if(!Worn(beast) || (Anchor.Bull(beast) && !Anchor.Hornless(beast)))return;
-        var source=beast.DrawnAppearance()??beast.Appearance;
+        var source=BridleVisual.Base(beast.DrawnAppearance()??beast.Appearance);
         if(source==null || (Fittings.TryGetValue(beast,out var current) && current.Drawn==source &&
             Math.Abs(current.Scale-beast.Animal.Scale(beast.Age))<.005f))return;
         var rig=w.SystemOf<AnimationSystem>()?.Rigs?.For(beast.Appearance);
@@ -79,15 +84,15 @@ internal static class Saddle
             irons=new(RidingLeg.Hanging(frame,1),RidingLeg.Hanging(frame,-1));
         }
         var id=beast.Inventory.Backpack.Record;
-        var material=id==Combat?CombatMaterial:TravelMaterial;
+        var material=IsCombat(id)?CombatMaterial:TravelMaterial;
         if(material==null)return;
         int i=source.Parts.FindIndex(p=>p.Record?.StringId==id);
         if(i<0)return;
         var part=source.Parts[i];
-        string name=id==Combat?"combat.mesh":"travel.mesh";
+        string name=IsCombat(id)?"combat.mesh":"travel.mesh";
         if(part.Mesh?.EndsWith(name,StringComparison.OrdinalIgnoreCase)!=true)return;
         var copy=Clone(source);
-        string folder=part.Mesh[..^name.Length]+(id==Combat?"combat_":"");
+        string folder=part.Mesh[..^name.Length]+(IsCombat(id)?"combat_":"");
         copy.Parts[i]=frame.Bull ? part with {Mesh=folder+"seat.mesh"} :
             part with {Mesh=folder+frame.Profile+"seat.mesh",Mode=AttachMode.Bone,
                 Material=material,BindPose=(frame.Bone,frame.Transform)};
@@ -104,7 +109,7 @@ internal static class Saddle
         }
         Side(irons.Left);
         Side(irons.Right);
-        Fittings.Add(beast,new(source,copy,beast.Animal.Scale(beast.Age)));
+        Fittings.Add(beast,new(source,copy,beast.Animal.Scale(beast.Age),frame));
     }
 
     [HarmonyPatch]
@@ -118,6 +123,8 @@ internal static class Saddle
         }
         static void Postfix(CharacterCold __instance,ref CharacterAppearance __result)
         {
+            if(__result==null || __instance.Animal==null)return;
+            __result=BridleVisual.Base(__result);
             // Old saves may still contain a forbidden saddle. Leave its inventory
             // accessible for removal, but never render the bull mesh on that rig.
             if(__result!=null && __instance.Animal!=null &&
@@ -132,10 +139,12 @@ internal static class Saddle
                     __result=copy;
                 }
                 else __result=hidden.Drawn;
-                return;
             }
-            if(__result!=null && Fittings.TryGetValue(__instance,out var fit) && fit.Source==__result)
+            else if(Fittings.TryGetValue(__instance,out var fit) && fit.Source==__result)
                 __result=fit.Drawn;
+            if(BridleItem.Equipped(__instance))
+                __result=BridleVisual.Dress(__result,__instance.Race.StringId,Worn(__instance),
+                    __instance.Medical is {Incapacitated:true} or {Dead:true});
         }
     }
 }

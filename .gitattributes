@@ -1,0 +1,4 @@
+*.json -text
+*.mesh binary
+*.png binary
+*.mod binary

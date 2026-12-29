@@ -10,12 +10,15 @@ namespace AshenRiders;
 // Model space, before the animal's age scale. The seat, stirrup straps
 // and pelvis must all use the same transform and the same spine bone.
 internal readonly record struct SaddleFrame(string Bone,string Profile,Matrix4x4 Transform,Matrix4x4 Foundation=default,
-    string BaseProfile=null)
+    string BaseProfile=null,CrabPad Pad=null)
 {
     internal static readonly Vector3 Cushion=new(-.22f,20.12f,-2.55f);
+    internal const float CageStation=12f;
+    internal const string CageBone="Bip01 Spine4";
     internal Vector3 Seat=>Vector3.Transform(Cushion,Transform);
     internal bool Bull=>Profile=="";
     internal bool Garru=>Profile=="garru_";
+    internal bool Crab=>BaseProfile=="crab_";
     internal bool Raised=>Profile is "wide_" or "platform_";
     internal bool Split=>Foundation!=default;
     internal float Breadth=>Split?(Raised?.93f:.83f)*Transform.M11:Transform.M11;
@@ -43,7 +46,7 @@ internal readonly record struct SaddleFrame(string Bone,string Profile,Matrix4x4
         {
             "3987-gamedata.base"=>("shell_",48f,-4f,"Bip01 Spine1"),
             "56089-Newwworld.mod"=>("crab_",18.65f,1f,"Bip01 Spine"),
-            "42068-small_changes_otto.mod"=>("cage_",43.25f,-6f,"Bip01 Spine1"),
+            "42068-small_changes_otto.mod"=>("cage_",48.15f,CageStation,CageBone),
             "56112-Newwworld.mod"=>("cleaner_",78.25f,-11f,"Bip01 Spine"),
             "3966-gamedata.base"=>("titan_",133.8f,0f,"Bip01 Spine"),
             _=>(null,0f,0f,null)
@@ -53,9 +56,12 @@ internal readonly record struct SaddleFrame(string Bone,string Profile,Matrix4x4
             if(!rig.Handle(handle).HasValue)return null;
             var origin=new Vector3(0,y,z0);
             float s=1f/Math.Max(.1f,beast.Animal.Scale(beast.Age));
-            var root=new Vector3(Cushion.X,11.20f,Cushion.Z);
-            return new(handle,"platform_",Matrix4x4.CreateScale(s)*Matrix4x4.CreateTranslation(origin-root*s),
-                Matrix4x4.CreateTranslation(origin-Vector3.UnitX*Cushion.X),pad);
+            // The crab's fitted shell pad takes the unbraced seat directly.
+            // The other four pads meet the feet of the elevated frame.
+            bool crab=pad=="crab_";
+            var root=new Vector3(Cushion.X,crab?18.79f:11.20f,Cushion.Z);
+            return new(handle,crab?"wide_":"platform_",Matrix4x4.CreateScale(s)*Matrix4x4.CreateTranslation(origin-root*s),
+                Matrix4x4.CreateTranslation(origin-Vector3.UnitX*Cushion.X),pad,crab?CrabPad.For(world):null);
         }
         var skin=maps.Get(world,look.BodyMesh);
         bool Model(string file)=>look.BodyMesh?.EndsWith(file,StringComparison.OrdinalIgnoreCase)==true;

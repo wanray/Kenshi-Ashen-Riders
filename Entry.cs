@@ -23,12 +23,14 @@ internal sealed class Roster
     internal readonly Dictionary<CharacterId,string> People = new(), Assigned = new();
     internal readonly Dictionary<CharacterId,CharacterId> Owners = new();
     internal readonly Dictionary<CharacterId,MountedPose> Poses=new();
+    internal readonly Dictionary<CharacterId,ReinPose> Bridles=new(), Grips=new();
     internal ActionKind Action(CharacterId id) => Mounted.Contains(id) ? ActionKind.Dismount :
         Pending.Contains(id) ? ActionKind.Cancel : Assigned.ContainsKey(id) ? ActionKind.Mount : ActionKind.Disabled;
 }
 
-public sealed partial class Entry : IMod, IUiExtension, IPoseModifier
+public sealed partial class Entry : IMod, IUiExtension, IPoseModifier, IModDataPhase
 {
+    public void EditData(ModDataContext c)=>BridleItem.EditData(c);
     public const string Key="AshenRiders";
     public string Id => Key;
     internal volatile Roster Current = new();
@@ -36,6 +38,13 @@ public sealed partial class Entry : IMod, IUiExtension, IPoseModifier
     public void Initialize(ModContext c)
     {
         Text.Load(c.Folder,c.Language);
+        GearNames.Install(c);
+        Trade.Install(c);
+        Saddlery.Install(c);
+        SaddleStacks.Install(c);
+        BridleItem.Install(c);
+        BridleUI.Install(c);
+        BridleVisual.Install(c);
         Saddle.TravelMaterial=c.Data.Find("5-AshenRiders.mod");
         Saddle.CombatMaterial=c.Data.Find("6-AshenRiders.mod");
         Settings.Register(c);
@@ -46,6 +55,7 @@ public sealed partial class Entry : IMod, IUiExtension, IPoseModifier
         c.MeitouUi.AddUtilityPill("ar-squad",10,Draw);
         c.MeitouUi.AddPortraitOverlay(Portrait);
         c.AddFrame(f=>{ while(Notes.TryDequeue(out var note)) f.Notify(note); });
+        RiderLabels.Install(c,this);
         c.Harmony.PatchAll(typeof(Entry).Assembly);
         c.Log($"Ashen Riders ready [{c.Language}]");
     }

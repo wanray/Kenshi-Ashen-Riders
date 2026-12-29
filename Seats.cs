@@ -53,6 +53,9 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
 
     static bool RestingMount(CharacterCold c) => c is {Animal:not null,InSomething:HeldState.Bed};
 
+    internal const string BehemothHand="1535104-Throes of Obedience.mod";
+    static bool Rideable(CharacterCold animal)=>animal?.Animal!=null && animal.Race?.StringId!=BehemothHand;
+
     static bool Available(CharacterCold c) => c!=null && !RestingMount(c) && c.Medical?.Incapacitated!=true &&
         c.Medical?.Dead!=true && !c.IsImprisoned && c.CarriedBy.IsNone && c.Carrying.IsNone &&
         (c.ModHold==null || c.ModHold.By.Owner==Owner);
@@ -68,7 +71,29 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
             {
                 if(Member(w,id) is not {} c || c.Medical?.Dead==true) continue;
                 if(c.Animal==null) v.People[id]=c.Name;
-                else v.Animals.Add(id);
+                else
+                {
+                    if(!Rideable(c))continue;
+                    v.Animals.Add(id);
+                    if(!BridleItem.Equipped(c))continue;
+                    bool saddled=Saddle.Worn(c);
+                    var link=new ReinPose(BridleVisual.For(c.Race.StringId,saddled),c.Animal.Scale(c.Age),saddled);
+                    if(saddled && !link.Rig.Mechanical)
+                    {
+                        link.Front=Saddle.Front(c);
+                        link.War=Saddle.IsCombat(c.Inventory.Backpack.Record);
+                    }
+                    if(riders.TryGetValue(id,out var rider) && poses.TryGetValue(rider,out var seated) &&
+                        !seated.Combat && Member(w,rider)?.DrawAnchor is {} mount)
+                    {
+                        link.Anchor=mount;
+                        link.Ground=seated.Ground;
+                        if(ui.Current.Grips.TryGetValue(rider,out var prior) && prior.Anchor==mount)
+                            link.Hands=prior.Hands;
+                        v.Grips[rider]=link;
+                    }
+                    if(!link.Rig.Mechanical || link.Anchor!=null)v.Bridles[id]=link;
+                }
             }
         }
         foreach(var (r,a) in Pairs)
@@ -88,7 +113,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
     void Change(World w,Assign cmd)
     {
         if(Member(w,cmd.Rider) is not {Animal:null} person ||
-           Member(w,cmd.Animal) is not {Animal:not null} beast) return;
+           Member(w,cmd.Animal) is not {} beast || !Rideable(beast)) return;
         ulong r=w.LastingIds.GetOrGive(cmd.Rider).Value,a=w.LastingIds.GetOrGive(cmd.Animal).Value;
         if(r==0 || a==0) return;
         if(cmd.Remove)
@@ -105,10 +130,27 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
         ui.Notes.Enqueue(T(cmd.Remove?"Removed":"Assigned",person.Name,beast.Name));
     }
 
-    static void CopyOrders(CharacterCold rider,CharacterCold animal,bool initial)
+    static void CopyStance(World w,CharacterId mount,CharacterCold rider,CharacterCold animal)
     {
-        var mask=CharacterOrders.Hold | (initial?CharacterOrders.Block:CharacterOrders.None);
-        animal.Orders=(animal.Orders & ~mask) | (rider.Orders & mask);
+        const CharacterOrders mask=CharacterOrders.Hold|CharacterOrders.Block|CharacterOrders.Passive;
+        var changed=(animal.Orders^rider.Orders)&mask;
+        if(changed==CharacterOrders.None) return;
+        animal.Orders=Orders.After(Orders.After(animal.Orders,changed,false),rider.Orders&changed,true);
+        // As in Orders.Apply, hold at the mount's current ground position.
+        if((changed&CharacterOrders.Hold)!=0)
+            animal.HoldPoint=(animal.Orders&CharacterOrders.Hold)!=0 ? w.Characters.Next[mount.Slot].Position : null;
+    }
+
+    void SyncStances(World w)
+    {
+        foreach(var (id,animal) in Mounted)
+            if(Member(w,id) is {} rider && Member(w,animal) is {} beast)
+                CopyStance(w,animal,rider,beast);
+    }
+
+    static void CopyOrders(World w,CharacterId mount,CharacterCold rider,CharacterCold animal)
+    {
+        CopyStance(w,mount,rider,animal);
         animal.RunSpeed=rider.RunSpeed;
     }
 
@@ -146,7 +188,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
             animal=w.LastingIds.Find(new(a));
         }
         var beast=Member(w,animal);
-        if(!Available(beast) || beast.Animal==null || Mounted.ContainsValue(animal) ||
+        if(!Available(beast) || !Rideable(beast) || Mounted.ContainsValue(animal) ||
            Pending.Values.Any(request=>request.Animal==animal)) return Refuse(beast);
         if(!CheckLegs(person,beast,single!=null)) return false;
         Pending.Add(id,(animal,single!=null));
@@ -159,7 +201,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
     {
         var rider=Member(w,id);
         var beast=Member(w,animal);
-        if(!Available(rider) || !Available(beast))
+        if(!Available(rider) || !Available(beast) || !Rideable(beast))
         {
             if(RestingMount(beast) && Pending[id].Notify) ui.Notes.Enqueue(T("MountInBed",beast.Name));
             Cancel(w,id);
@@ -178,7 +220,8 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
             BoardOrders(w,id,animal,rider,beast);
             Active[r]=a;
             Mounted.Add(id,animal);
-            CopyOrders(rider,beast,true);
+            PauseJobs(w,animal,beast);
+            CopyOrders(w,animal,rider,beast);
             Seat(w,id,animal,rider,beast);
         }
         else if(first || w.Tick%25==0)
@@ -255,6 +298,7 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
         ulong riderKey=rider?.LastingId.Value ?? Active.FirstOrDefault(k=>k.Value==key).Key;
         Active.Remove(riderKey);
         Release(rider);
+        RestoreJobs(key,beast);
         ResumeFollow(w,animal,beast,key,id,rider,riderKey);
         poses.Remove(id);
         fittedFor.Remove(id);
@@ -294,8 +338,9 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
         {
             var rider=Member(w,id);
             var beast=Member(w,animal);
-            if(!Available(rider) || !Available(beast)) { Down(w,id); continue; }
-            CopyOrders(rider,beast,false);
+            if(!Available(rider) || !Available(beast) || !Rideable(beast)) { Down(w,id); continue; }
+            CopyOrders(w,animal,rider,beast);
+            PauseJobs(w,animal,beast);
             SyncFollow(w,id,animal,rider,beast);
             CombatPlan(w,id,animal,rider,beast);
             CheckAidJob(w,id,animal,rider,beast);
@@ -316,6 +361,8 @@ public sealed partial class Seats(Entry ui, Action<string> log) :
 
     public void Inputs(World w,IReadOnlyList<SimCommand> commands)
     {
+        // Also process toggles while paused, before a possible dismount.
+        if(commands.Count!=0) SyncStances(w);
         foreach(var cmd in commands)
         {
             switch(cmd)

@@ -9,7 +9,18 @@ namespace AshenRiders;
 public sealed partial class Entry
 {
     public bool NeedsRepose(long key,CharacterId? character)=>
-        character is {} id && Current.Mounted.Contains(id);
+        character is {} id && (Current.Mounted.Contains(id) || Current.Bridles.ContainsKey(id));
+
+    public void ModifyPalette(in PoseModifierContext context,Span<Matrix4x4> palette)
+    {
+        if(context.IsPortrait || context.Character is not {} id || !Current.Bridles.TryGetValue(id,out var link)) return;
+        if(context.IsRagdoll)
+        {
+            if(!link.Rig.Mechanical) BridleVisual.Stow(link);
+            return;
+        }
+        BridleVisual.Animate(link,context.Rig,palette);
+    }
 
     public void AdjustPose(in PoseModifierContext context,PosedSkeleton pose)
     {
@@ -29,6 +40,11 @@ public sealed partial class Entry
                     Quaternion.CreateFromAxisAngle(Vector3.UnitY,seat.Yaw*.40f));
             }
         }
+        if(!seat.Combat && Current.Grips.TryGetValue(id,out var link))
+        {
+            Grip.Solve(pose,link.Rig.Mechanical,polled:link.Rig.Polled);
+            link.Capture(pose);
+        }
         if(Settings.Current.Get("Straddle")==0 && !seat.Combat) return;
         if(pose.Bone("Bip01 L Thigh") is not int left || pose.Bone("Bip01 R Thigh") is not int right ||
             pose.Bone("Bip01 L Calf") is not int lk || pose.Bone("Bip01 R Calf") is not int rk ||
@@ -43,7 +59,7 @@ public sealed partial class Entry
         float span=Math.Max(0,seat.HalfWidth+.45f-across.Length()*.5f);
         Leg(pose,left,lk,lf,side,forward,span,seat.Legs.Left,"Bip01 L Toe0",seat,1);
         Leg(pose,right,rk,rf,-side,forward,span,seat.Legs.Right,"Bip01 R Toe0",seat,-1);
-        if(!seat.Combat && seat.Legs.Left.Style!=RidingStyle.Astride)
+        if(!seat.Combat && !Current.Grips.ContainsKey(id) && seat.Legs.Left.Style!=RidingStyle.Astride)
         {
             ClearThigh(pose,left,lk,"Bip01 L UpperArm","Bip01 L Forearm","Bip01 L Hand");
             ClearThigh(pose,right,rk,"Bip01 R UpperArm","Bip01 R Forearm","Bip01 R Hand");
@@ -136,11 +152,13 @@ public sealed partial class Entry
             ankle=Quaternion.CreateFromAxisAngle(Vector3.Cross(forward,Vector3.UnitY),.85f)*ankle;
         var toeOut=Quaternion.CreateFromAxisAngle(Vector3.Cross(forward,outwards),angles.Turn-MathF.Atan(.30f));
         pose.Turn(foot,toeOut*ankle);
-        if(angles.Style==RidingStyle.Tucked)
+        if(angles.Style is RidingStyle.Tucked or RidingStyle.Compact)
         {
             var direction=pose.Bone(toe) is int tip?pose.Position(tip)-pose.Position(foot):forward;
             if(direction.LengthSquared()>.0001f)
-                pose.Turn(foot,Align(direction,LegAngles.ToeDirection(outwards,forward)));
+                pose.Turn(foot,Align(direction,angles.Style==RidingStyle.Compact
+                    ? forward+outwards*.15f-Vector3.UnitY*.39f
+                    : LegAngles.ToeDirection(outwards,forward)));
         }
     }
 

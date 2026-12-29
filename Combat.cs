@@ -13,7 +13,7 @@ using Meitou.Simulation.Player;
 namespace AshenRiders;
 
 internal readonly record struct MountedPose(Vector3 Pelvis,float Lift,float HalfWidth,bool Packed,float Size,
-    float Yaw=0,float Lean=0,bool Combat=false,LegFit Legs=default,Stirrups Irons=default);
+    float Yaw=0,float Lean=0,bool Combat=false,LegFit Legs=default,Stirrups Irons=default,float Ground=0);
 
 public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICombatHitFilter
 {
@@ -80,18 +80,49 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
         (rider.Orders&(CharacterOrders.Ranged|CharacterOrders.Passive))==CharacterOrders.Ranged &&
         rider.Fighter?.Crossbow!=null;
 
+    // Redirect a player's explicit order only. A failed automatic selection
+    // must not turn into a new order (especially for a passive mount).
+    static readonly Func<AttackOrder,bool> AttackMove=AccessTools.PropertyGetter(typeof(AttackOrder),"FromAttackMove")
+        .CreateDelegate<Func<AttackOrder,bool>>();
+    AttackOrder RouteAttack(World w,AttackOrder order)
+    {
+        if(!order.Picked || AttackMove(order) || !w.Characters.TryResolveNext(order.Target,out _))return order;
+        var ids=w.Ordered(order,order.Attackers);
+        List<CharacterId> targets=null;
+        for(int i=0;i<ids.Count;i++)
+        {
+            var id=ids[i];
+            if(!Mounted.TryGetValue(id,out var animal) || order.Target==id || order.Target==animal ||
+               Member(w,id) is not {} rider || Member(w,animal) is not {} beast ||
+               !Available(rider) || !Available(beast) ||
+               ((rider.Orders|beast.Orders)&(CharacterOrders.Block|CharacterOrders.Hold))!=0 ||
+               (rider.Fighter is {CanAttack:true} && CanReachHeight(w,id,order.Target)) ||
+               CanShootInstead(w,id) || beast.Fighter is not {CanAttack:true} ||
+               !CanReachHeight(w,animal,order.Target))continue;
+            (targets??=new(ids))[i]=animal;
+        }
+        return targets==null?order:order with {Attackers=targets.Distinct().ToArray()};
+    }
+
     // CombatSystem processes the original MoveOrder independently of GiveMove.
     // Let it disengage the mount just as if the player had selected the mount.
-    // Do not change the shared input batch, Stop, queued orders or melee orders.
+    // Do not change the shared input batch or selection.
     [HarmonyPatch(typeof(CombatSystem),nameof(CombatSystem.Inputs))]
-    static class MountedMove
+    static class MountedInputs
     {
         static void Prefix(CombatSystem __instance,World world,ref IReadOnlyList<SimCommand> commands)
         {
             if(commands.Count==0 || world.SystemOf<Seats>() is not {} seats || seats.Mounted.Count==0) return;
+            seats.SyncStances(world);
             List<SimCommand> batch=null;
             for(int i=0;i<commands.Count;i++)
             {
+                if(commands[i] is AttackOrder attack)
+                {
+                    var routed=seats.RouteAttack(world,attack);
+                    if(!ReferenceEquals(routed,attack)) (batch??=new(commands))[i]=routed;
+                    continue;
+                }
                 if(commands[i] is not MoveOrder {Queued:false} move) continue;
                 List<CharacterId> targets=null;
                 var ids=world.Ordered(move,move.Characters);
@@ -159,7 +190,8 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
         if(!ask.Picked && Mounted.TryGetValue(ask.Attacker,out var animal) &&
             Member(world,animal) is {} beast && Directed(beast) &&
             Member(world,ask.Attacker) is {} rider && rider.Orders.HasFlag(CharacterOrders.Passive)) return false;
-        return Allowed(world,ask.Attacker,ask.Target,ask.Picked);
+        return Allowed(world,ask.Attacker,ask.Target,ask.Picked) &&
+            CanTarget(world,ask.Attacker,ask.Target);
     }
 
     // Hold the bolt until the rider actually faces the target. State 3 is
@@ -211,17 +243,7 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
     }
 
     public float Score(World world,in TargetScoreAsk ask)=>
-        Allowed(world,ask.Chooser,ask.Target,false)?ask.Score:0;
-
-    // Both feet remain in the navmesh. Only mounted interactions need a
-    // vertical reach check. Lean can bridge part of the height difference.
-    float HeightGap(World w,CharacterId attacker,CharacterId target)
-    {
-        float a=Position(w,attacker).Y+poses.GetValueOrDefault(attacker).Lift;
-        float b=Position(w,target).Y+poses.GetValueOrDefault(target).Lift;
-        float allowance=Mounted.ContainsKey(attacker)?6:3;
-        return Math.Max(0,Math.Abs(a-b)-allowance);
-    }
+        Allowed(world,ask.Chooser,ask.Target,false) && CanTarget(world,ask.Chooser,ask.Target)?ask.Score:0;
 
     public void HitLanding(World world,ref PendingHit hit)
     {
@@ -230,7 +252,8 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
         if(!t.TryResolveNext(hit.Attacker,out int a) || !t.TryResolveNext(hit.Victim,out int b)) return;
         if(world.SystemOf<CombatSystem>() is not {} combat) return;
         var state=combat.StateOf(hit.Attacker);
-        if(!Allowed(world,hit.Attacker,hit.Victim,state.Picked)) { hit.Cancelled=true; return; }
+        if(!Allowed(world,hit.Attacker,hit.Victim,state.Picked) ||
+           !CanReachHeight(world,hit.Attacker,hit.Victim)) { hit.Cancelled=true; return; }
         if(!Mounted.ContainsKey(hit.Attacker) && !Mounted.ContainsKey(hit.Victim)) return;
         var delta=Position(world,hit.Attacker)-Position(world,hit.Victim);
         float height=HeightGap(world,hit.Attacker,hit.Victim);
@@ -272,6 +295,12 @@ public sealed partial class Seats : ICombatEngageFilter, ITargetScoreFilter, ICo
             poses[id]=basePose with {Yaw=reload?0:sinceShot<FollowThrough?basePose.Yaw:back,Lean=0,Combat=true};
         }
         if(target.IsNone || target==animal || target==id || !t.TryResolveNext(target,out _)) return;
+        // A defence faces the attacker even when the rider cannot hit back.
+        if(!shooting && !reacting && !CanReachHeight(w,id,target))
+        {
+            EndApproach(w,animal);
+            return;
+        }
         var delta=Position(w,target)-hot.Position;
         float horizontal=MathF.Sqrt(delta.X*delta.X+delta.Z*delta.Z);
         float yaw=horizontal<.01f?0:MathF.IEEERemainder(MathF.Atan2(delta.X,delta.Z)-hot.Yaw,MathF.Tau);

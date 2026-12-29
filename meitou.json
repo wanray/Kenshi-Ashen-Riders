@@ -1,7 +1,7 @@
 {
   "id": "AshenRiders",
   "apiVersion": 11,
-  "version": "0.2.17",
+  "version": "0.2.29",
   "gameVersion": ">=0.53.0",
   "incompatible": [
     "KenshiRidingMeitou",

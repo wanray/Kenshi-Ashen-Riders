@@ -1,21 +1,24 @@
-# Ashen Riders · 0.2.17
+# Ashen Riders · 0.2.29
 
-Ride your squad's animals, fight from the saddle and manage mounts from the portrait bar in **Kenshi with Meitou**. [По-русски](#по-русски) · [Translation guide](TRANSLATING.md)
+Ride your squad's animals, fight from the saddle and make your own riding gear in **Kenshi with Meitou**. [По-русски](#по-русски) · [Translation guide](TRANSLATING.md)
 
-**Windows x64 pre-release** · Meitou 0.53.0 or later, API 11 · English and Russian. Tested on 0.53.0. Back up your save and play on a separate slot.
+**Windows x64 pre-release** · Meitou 0.53.0 or later, API 11 · English and Russian. Tested on 0.53.0 in single player. Back up your save and play on a separate slot.
 
-## Install
+## Install or upgrade
 
-1. Download **AshenRiders-0.2.17-Windows-x64.zip** from [Releases](https://github.com/wanray/Kenshi-Ashen-Riders/releases/tag/v0.2.17). The automatic source archives require compilation.
-2. Close Meitou and extract the ZIP into the Kenshi directory. Check for `mods/AshenRiders/AshenRiders.mod` and `mods/AshenRiders/AshenRiders.dll`.
+1. Download **[AshenRiders-0.2.29-Windows-x64.zip](https://github.com/wanray/Kenshi-Ashen-Riders/releases/download/v0.2.29/AshenRiders-0.2.29-Windows-x64.zip)**. GitHub's automatic source archives require compilation.
+2. Close Meitou. If upgrading, move the previous AshenRiders folder outside the mods directory. Extract the ZIP into the Kenshi directory and check for `mods/AshenRiders/AshenRiders.mod` and `mods/AshenRiders/AshenRiders.dll`.
 3. Enable AshenRiders after animal and backpack mods. Symbiosis is optional. Load a copy of your save. On first activation the mod reads existing assignments, stops player animals and dismounts riders.
+4. **Upgrading from 0.2.17** — remove any old universal saddle from a large animal. Keep it for a regular mount and fit a large saddle instead.
 
 ## Playing
 
 - Right-click a player animal to ride or assign it. Portrait buttons control individual riders. Use the bull buttons to mount or dismount a squad.
 - Give orders to the rider. The animal finds a route using its own movement and building restrictions. You can provide first aid and apply splints on the move.
 - A loaded crossbow can fire on the move. Reloading depends on strength, weapon and speed. Heavy crossbows need a stop. Adjust these rules in the mod settings.
-- Travel and combat saddles use the backpack slot on ten supported races. Other mounts can still be ridden bareback. **Shops and crafting do not yet provide saddles.**
+- Travel and combat saddles use the backpack slot on ten supported races. Other mounts can still be ridden bareback. Bridles and joysticks have a separate slot. You can still issue orders without one in this build.
+- Research saddlery at tech level 2 and spend 25 iron plates to build a workbench. Animal control research unlocks 15 bridles and three joysticks. Learn each saddle blueprint separately. The regular combat saddle also requires tech level 5 and reinforced tack research.
+- Look for gear and blueprints at travel suppliers and armour shops in selected cities after restocking. The Great Library can sell all three blueprints. The large combat saddle is reserved for future mounted patrols and cannot be bought or crafted.
 - Expect some clipping during movement or with unusual body proportions. Please include the animal, its age, the rider's equipment and front and side views when reporting a fit issue.
 
 ## Build from source
@@ -30,16 +33,32 @@ The build produces `dist/mods/AshenRiders` without changing the game installatio
 
 ## По-русски
 
-**Предварительный выпуск для Windows x64** · Meitou от 0.53.0, API 11. Скачайте [готовую сборку](https://github.com/wanray/Kenshi-Ashen-Riders/releases/download/v0.2.17/AshenRiders-0.2.17-Windows-x64.zip). Перед установкой сделайте копию сохранения и используйте отдельный слот.
+**Предварительный выпуск для Windows x64** · Meitou от 0.53.0, API 11. Скачайте [готовую сборку](https://github.com/wanray/Kenshi-Ashen-Riders/releases/download/v0.2.29/AshenRiders-0.2.29-Windows-x64.zip). Перед установкой сделайте копию сохранения и используйте отдельный слот. При обновлении закройте Meitou и перенесите папку предыдущей версии AshenRiders за пределы каталога mods.
+
+## Шорное дело в 0.2.29
+
+На уздечки для пса, быка, гарру, козы и ящера уходит по четыре базовых часа. «Уздечка для пса» подходит и конепсу. На 15 иконках уздечек видны головы животных. В названиях всех уздечек указано, для кого они предназначены. Торговля ограничена списком городов и особыми лавками. Дрин, Траур и деревни ульев исключены. Выкуп и возврат предметов рассчитывает Meitou.
+
+## Управление верхом
+
+С 0.2.28 животное перенимает «Блок», «Стоять» и «Пассивно» при каждой посадке и при изменениях у всадника. После спешивания остаются последние значения. Если животное нарушает закон под всадником, клиент регистрирует нарушение у обоих. Свидетелей и награды за голову определяет игра.
+
+С 0.2.27 можно выбрать всадника на живоглоте и приказать атаковать пешего противника. Если всадник сам не достаёт до цели и не может стрелять, приказ получает животное. «Блок» или «Стоять» у любого из пары запрещают передачу. Пассивное животное выполняет прямой приказ.
+
+На время езды собственные задания животного отключаются. При спешивании или падении возвращается прежнее состояние переключателя. Список заданий сохраняется.
 
 ## Сёдла
 
-Походное и боевое сёдла занимают слот вьючной сумки. Их могут носить конепёс, болотная черепаха, домашний и дикий быки, гарру, краб, клювастая тварь, колоссотерий, очиститель и левиафан. Под крабом имеется в виду обычная раса. Именные и модифицированные разновидности с отдельными идентификаторами в список не входят. Остальные животные, включая робопауков, допускают езду без седла со штатными для AR штрафами. Изменение грузоподъёмности не влияет на доступ. Броня остаётся на месте. Оба седла дают стаки ×5 и компенсируют 60% веса содержимого по умолчанию. Продажа и изготовление пока недоступны.
+Седло занимает слот вьючной сумки. Обычный размер подходит конепсу, обоим быкам, гарру и обычному крабу. Большой размер подходит болотной черепахе, клювастой твари, колоссотерию, очистителю и левиафану. Остальные животные допускают езду без седла. У обычных сёдел на конепсе и быках стаки ×5, на гарру и крабе ×6. У больших сёдел стаки ×6. Компенсация веса содержимого по умолчанию 60%.
+
+При обновлении старого сохранения снимите с крупных животных прежнее универсальное седло. Оно останется в инвентаре, но для этих животных нужен новый большой размер.
 
 | Седло | Вес | Сетка | Ловкость | Атака и защита | Порог сбрасывания |
 |---|---:|---:|---:|---:|---:|
 | Походное | 5 кг | 20×10 | +5% | +2 | ×1,05 |
 | Боевое | 12 кг | 12×10 | +10% | +15 | ×1,10 |
+| Большое походное | 9 кг | 24×12 | +5% | +2 | ×1,05 |
+| Большое боевое | 22 кг | 16×12 | +10% | +15 | ×1,10 |
 
 Для быка, гарру, клювастой твари и конепса предусмотрена отдельная подгонка. У гарру чаша бычьего седла лежит низко на вершине горба. Попона и кожаные свесы повторяют его контур. На обоих сёдлах гарру всадник опускает колени вдоль горба. Положение стремян зависит от длины ног и размера животного. У клювастой твари сиденье стоит на приподнятой раме. В обоих случаях размер сиденья сохраняется при росте животного, а попона и подпруга растут вместе с ним. У болотной черепахи, краба, колоссотерия, очистителя и левиафана своя опора под высокой рамой. Сиденье сохраняет размер при росте животного. На необычных телах возможны пересечения в движении.
 
@@ -74,6 +93,26 @@ The build produces `dist/mods/AshenRiders` without changing the game installatio
 Распакуйте архив в корневую папку тестовой копии игры. Проверьте путь `mods/AshenRiders/AshenRiders.mod`. Включите AshenRiders в отдельном профиле и поставьте его после модов с животными и сумками. Symbiosis необязателен. Клиент может сообщить об отсутствии его кодовой зависимости, поскольку расы добавляют файлы игровых данных.
 
 Сохраните исходный слот отдельно и откройте его копию через меню загрузки. При первой активации AR считывает имеющиеся назначения, останавливает животных игрока и спешивает всадников. При последующих загрузках AR восстанавливает назначения и активные пары из своих данных.
+
+## Уздечки и шорный верстак
+
+В 0.2.26 высота посадки влияет на выбор цели в ближнем бою. Высокого всадника можно обстреливать, атаковать его животное и защищаться от ударов, которые действительно достают до цели. Имя всадника следует за головой.
+
+В бою и после спешивания поводья остаются на передней луке седла или на спине животного. У поверженного животного видна уздечка без свободных поводьев. При подъёме они возвращаются.
+
+В 0.2.25 у живоглота уздечка охватывает верхнюю челюсть. У обычного краба оба седла стоят на панцире без высокой рамы. Колоссотерий несёт всадника на холке над передними ногами.
+
+В 0.2.24 у обоих пауков, скорбного призрака и матриарха поводья крепятся к кольцам на передней петле за жвалами.
+
+В 0.2.23 у козла и маленького паука всадник сильнее сгибает колени. У конепса и других животных с такой же формой головы наносник проходит поперёк морды и под челюстью. Езда на Руке бегемота исключена.
+
+В 0.2.22 изменены оголовья быков и живоглотов. Поводья следуют за кистями всадника. У роботов рычаг подстраивается под левую руку. Обжимка несёт всадника на заднем выступе головного щита, включая бег на двух ногах. Встроенный грузовой отсек без внешней модели больше не меняет точку посадки.
+
+Откройте инвентарь животного и перетащите совместимую уздечку, сбрую или пульт в отдельную ячейку. В описании предмета перечислены подходящие расы. Слот размещается на свободном месте с учётом брони и других модов. Седло для этого не требуется. В этой версии пустой слот пока не ограничивает приказы.
+
+Шорное дело доступно на втором уровне технологий после обработки кожи. Для строительства нужны 25 железных пластин. Изучите «Управление животными» для изготовления 18 видов сбруи и пультов. У походников могут появиться готовые уздечки для псовых, быков и гарру.
+
+У каждого из трёх производимых сёдел свой чертёж. Походные ищите в лавках походников, боевые у доспешников. Большое походное в готовом виде бывает только в Хламилище и у техохотников. Для обычного боевого седла нужна «Усиленная сбруя» пятого уровня. В Великой библиотеке бывают все три чертежа. Большое боевое седло исключено из торговли и производства. Патрули для добычи этого трофея ещё в планах.
 
 ## Управление
 

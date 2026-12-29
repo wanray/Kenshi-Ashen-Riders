@@ -66,15 +66,19 @@ public sealed partial class Seats
             legacyRiders.Clear();
             initialized=true;
         }
+        foreach(var (r,a) in Pairs.ToArray())
+            if(Member(w,w.LastingIds.Find(new(a)))?.Race?.StringId==BehemothHand)
+                Pairs.Remove(r);
         foreach(var (r,a) in Active.ToArray())
         {
             var id=w.LastingIds.Find(new(r));
             var animal=w.LastingIds.Find(new(a));
             var rider=Member(w,id);
             var beast=Member(w,animal);
-            if(!Available(rider) || !Available(beast) || rider.Animal!=null || beast.Animal==null)
+            if(!Available(rider) || !Available(beast) || rider.Animal!=null || !Rideable(beast))
             {
                 Active.Remove(r);
+                RestoreJobs(a,beast);
                 pausedFollow.Remove(a);
                 pausedFollow.Remove(r);
                 Release(rider);
@@ -82,6 +86,8 @@ public sealed partial class Seats
             }
             Mounted[id]=animal;
             if(!LegsReady(rider) || !LegsReady(beast)) { Down(w,id); continue; }
+            PauseJobs(w,animal,beast);
+            CopyOrders(w,animal,rider,beast);
             Seat(w,id,animal,rider,beast);
         }
         Publish(w);
@@ -105,7 +111,7 @@ public sealed partial class Seats
     public void Write(Stream stream)
     {
         using var output=new BinaryWriter(stream,Encoding.UTF8,true);
-        output.Write(charged.Count>0?4:pausedFollow.Count==0?2:3);
+        output.Write(pausedJobs.Count>0?5:charged.Count>0?4:pausedFollow.Count==0?2:3);
         output.Write(initialized);
         foreach(var table in new[]{Pairs,Active})
         {
@@ -119,7 +125,7 @@ public sealed partial class Seats
             output.Write(p.Athletics);
             output.Write(p.Dexterity);
         }
-        if(pausedFollow.Count==0 && charged.Count==0) return;
+        if(pausedFollow.Count==0 && charged.Count==0 && pausedJobs.Count==0) return;
         output.Write(pausedFollow.Count);
         foreach(var (animal,order) in pausedFollow)
         {
@@ -127,14 +133,17 @@ public sealed partial class Seats
             output.Write(order.Target);
             output.Write(order.Guard);
         }
-        if(charged.Count>0) WriteCharges(output);
+        if(charged.Count>0 || pausedJobs.Count>0) WriteCharges(output);
+        if(pausedJobs.Count==0)return;
+        output.Write(pausedJobs.Count);
+        foreach(var (key,flags) in pausedJobs) { output.Write(key); output.Write((int)flags); }
     }
 
     public void Read(Stream stream)
     {
         using var input=new BinaryReader(stream,Encoding.UTF8,true);
         int version=input.ReadInt32();
-        if(version is not (1 or 2 or 3 or 4)) throw new InvalidDataException("AR version");
+        if(version is <1 or >5) throw new InvalidDataException("AR version");
         bool ready=input.ReadBoolean();
         var pairs=ReadTable(input);
         var active=ReadTable(input);
@@ -161,6 +170,17 @@ public sealed partial class Seats
                 throw new InvalidDataException("AR follow");
         }
         ReadCharges(input,version);
+        pausedJobs.Clear();
+        int jobs=version>=5?input.ReadInt32():0;
+        if(jobs<0 || jobs>mounts.Count)throw new InvalidDataException("AR job count");
+        for(int i=0;i<jobs;i++)
+        {
+            ulong key=input.ReadUInt64();
+            int flags=input.ReadInt32();
+            if(!mounts.Contains(key) || (flags&~(int)JobSwitches)!=0 ||
+               !pausedJobs.TryAdd(key,(Meitou.Simulation.Player.CharacterOrders)flags))
+                throw new InvalidDataException("AR job switches");
+        }
         Pairs=pairs;
         Active=active;
         initialized=ready;
@@ -174,6 +194,8 @@ public sealed partial class Seats
     public void Hash(ref StateHasher h)
     {
         h.Add(initialized?1:0);
+        h.Add(pausedJobs.Count);
+        foreach(var (key,flags) in pausedJobs) { h.Add(key); h.Add((int)flags); }
         h.Add(charged.Count);
         foreach(var (key,bolt) in charged)
         {
