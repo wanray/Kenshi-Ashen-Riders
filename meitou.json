@@ -3,7 +3,11 @@
   "apiVersion": 11,
   "version": "0.2.38",
   "gameVersion": ">=0.53.0",
-  "incompatible": ["KenshiRidingMeitou", "HubSquadMounts", "HubLootRange"],
+  "incompatible": [
+    "KenshiRidingMeitou",
+    "HubSquadMounts",
+    "HubLootRange"
+  ],
   "dependencies": [
     {
       "id": "Symbiosis",
